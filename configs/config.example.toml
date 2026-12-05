@@ -64,6 +64,26 @@ multiplier = 2.0
 # address.
 # listen = "127.0.0.1:9469"
 
+[heartbeat]
+# Call an external dead man's switch (healthchecks.io, Cronitor, an Uptime
+# Kuma push monitor, Better Stack, ...), which alerts when the calls stop.
+# Empty (the default) turns the heartbeat off. The URL often holds a secret:
+# it can be set via JOGHD_HEARTBEAT__URL.
+# url = "https://hc-ping.com/<uuid>"
+# Time between two calls in continuous mode. Oneshot mode calls once, at the
+# end of the run.
+interval = "1m"
+# HTTP method: GET, HEAD or POST.
+method = "GET"
+# Oneshot mode only: append "/fail" to the URL path when a target failed, the
+# healthchecks.io convention.
+fail_suffix = false
+# Optional; defaults to http.timeout.
+# timeout = "10s"
+# Optional: the heartbeat's own proxy (same values as http.proxy). Unset, it
+# inherits http.proxy.
+# proxy = "direct"
+
 # Alerter instances are declared under [alerters.<name>]. The table key
 # becomes the instance name used in logs. You can declare multiple
 # instances of the same type (e.g. one Telegram channel per company).

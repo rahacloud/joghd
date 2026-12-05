@@ -78,6 +78,7 @@ without standing up a monitoring stack:
 - **Certificate expiry warnings**: an HTTPS check fails while its TLS certificate is within a configurable window of expiring, before it breaks the site
 - **Jittered scheduling**: targets sharing an interval do not all probe on the
   same instant
+- **Heartbeat**: an optional call to an external dead man's switch such as healthchecks.io, so you hear about it when Joghd itself stops
 - **Prometheus metrics**: an optional `/metrics` endpoint with each target's up/down state, latency, status code and certificate expiry, plus alert delivery counters, for Grafana dashboards and Alertmanager rules
 - **Configurable logging**: text or JSON records to stderr, stdout and log files, with `SIGHUP` reopening the files for `logrotate`
 - **Correlation IDs**: every alert carries a UUIDv7 that appears in the logs
@@ -178,6 +179,12 @@ multiplier = 2.0
 [metrics]
 listen = "127.0.0.1:9469"
 
+# Prove that Joghd is alive to an external service (optional, see "Heartbeat").
+[heartbeat]
+url = "https://hc-ping.com/<uuid>"
+interval = "1m"
+fail_suffix = true
+
 # One or more named alerter instances. The table key is the instance
 # name (used in logs). `companies` is an optional allow-list — empty or
 # missing means "catch-all" and receives every alert.
@@ -263,6 +270,14 @@ A target whose `url` is `tcp://host:port` is a TCP connect check: it passes when
 
 `http.cert_expiry_warning` is a duration such as `"336h"` (two weeks). While an HTTPS target's certificate expires within that window, its check fails with `certificate for <host> expires in N days (YYYY-MM-DD)`, which goes out through the usual failure, reminder and recovery alerts. The default `0` turns the check off. A target can set its own `cert_expiry_warning`: `0` or leaving it out inherits the global window, and a negative value such as `"-1s"` turns the check off for that target only. The certificate is the one from the check's own verified TLS handshake, and an expiring certificate is not retried, since retrying cannot renew it.
 
+### Heartbeat
+
+Joghd only speaks when a target changes state, so silence can mean that everything is up or that Joghd is dead. Set `heartbeat.url` to the ping URL of an external dead man's switch, such as [healthchecks.io](https://healthchecks.io), Cronitor, an Uptime Kuma push monitor or Better Stack, and Joghd calls it; the service alerts you when the calls stop. This catches a crash, a hung process, a dead host and a lost network, none of which Joghd can report itself.
+
+In `continuous` mode Joghd calls the URL when the scheduler starts and then every `heartbeat.interval` (default `1m`) while it runs; set the service's period to the interval and give it some grace time. In `oneshot` mode Joghd calls the URL once, at the end of the run. With `fail_suffix = true` that call goes to `<url>/fail` when a target failed, which healthchecks.io reads as a failed run; leave it `false` for a service without that convention.
+
+`method` is `GET` (the default), `HEAD` or `POST`, `timeout` defaults to `http.timeout`, and `proxy` takes the same values as `http.proxy` and inherits it when unset. Any `2xx` answer is a success. A failed heartbeat is logged and counted in `joghd_heartbeat_failures_total`, and never stops a check or changes the exit code. The URL usually holds a secret token, so you can keep it out of the file with `JOGHD_HEARTBEAT__URL`.
+
 ### Metrics
 
 Set `metrics.listen` to a `host:port`, such as `"127.0.0.1:9469"`, and Joghd serves Prometheus metrics at `/metrics` on it. It is off by default, Joghd refuses to start if the address is taken, and the endpoint has no authentication, so bind it to localhost or a private address. Metrics only mean something in `continuous` mode.
@@ -280,6 +295,8 @@ Every per-target series carries the labels `target`, `company` and `scheme` (`ht
 | `joghd_checks_total{result}` | checks run, `result` is `success` or `failure` |
 | `joghd_alerts_sent_total{alerter,kind}` | alerts delivered, `kind` is `failure`, `reminder` or `recovery` |
 | `joghd_alert_failures_total{alerter,kind}` | alerts an alerter failed to deliver |
+| `joghd_heartbeats_total` | heartbeats the external service accepted |
+| `joghd_heartbeat_failures_total` | heartbeats that failed or that the service refused |
 | `joghd_build_info{version,commit}` | always `1` |
 
 The counters exist at zero from startup, so rules such as `increase(joghd_alert_failures_total[1h]) > 0` work before anything has happened. The Go runtime and process metrics (`go_*`, `process_*`) are served too. A useful pair of alert rules: `joghd_target_up == 0` for a target that is down, and `up{job="joghd"} == 0` or `absent(joghd_build_info)` for Joghd itself, since a stopped monitor sends no alerts of its own.
@@ -320,6 +337,8 @@ Environment variables override config file values (prefix: `JOGHD_`):
 | `JOGHD_ALERTERS__<NAME>__WEBHOOK_URL` | Mattermost incoming webhook URL for instance `<name>`         |
 | `JOGHD_ALERTERS__<NAME>__USERNAME`    | SMTP login for instance `<name>`                              |
 | `JOGHD_ALERTERS__<NAME>__PASSWORD`    | SMTP password for instance `<name>`                           |
+| `JOGHD_HEARTBEAT__URL`                | Heartbeat URL of the external dead man's switch               |
+| `JOGHD_HEARTBEAT__INTERVAL`           | Time between two heartbeats in continuous mode, e.g. `1m`     |
 
 Env variables use `__` (double underscore) to separate structural levels,
 matching the koanf provider — e.g. `JOGHD_ALERTERS__RAHACLOUD__BOT_TOKEN`
@@ -429,8 +448,10 @@ Yes. Set `http.cert_expiry_warning`, for example to `"336h"`, and an HTTPS check
 Yes. `http.proxy` routes every check and alert through an HTTP, HTTPS or SOCKS5 proxy, and each target and alerter can override it, including with `direct` (see [Proxies](#proxies)).
 
 ### Can it write its logs to a file, or as JSON?
+### How do I know Joghd itself is still running?
 
 Yes. List a file path in `log.output` or pass `-log-file`, and set `log.format = "json"` for a log shipper (see [Logging](#logging)).
+Set `heartbeat.url` to the ping URL of an external dead man's switch such as healthchecks.io. Joghd calls it on every `heartbeat.interval`, and the service alerts you when the calls stop, whether Joghd crashed, hung or lost its host or network (see [Heartbeat](#heartbeat)). With [metrics](#metrics) on, `up{job="joghd"} == 0` in Prometheus is a second line of defence.
 
 ### What does the name mean?
 
