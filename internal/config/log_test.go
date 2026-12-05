@@ -78,6 +78,27 @@ output = ["stderr", "/var/log/joghd/joghd.log"]
 	}
 }
 
+// A stream name in another case is the stream, as "INFO" is the info level,
+// and not a file in the working directory.
+func TestLoadLogOutputStreamCase(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalConfig+"\n[log]\noutput = [\"STDOUT\", \"Stderr\", \"/var/log/joghd.log\"]\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if want := []string{"stdout", "stderr", "/var/log/joghd.log"}; !slices.Equal(cfg.Log.Output, want) {
+		t.Errorf("log.output = %q, want %q", cfg.Log.Output, want)
+	}
+}
+
+// "stderr" and "STDERR" are one stream, so listing both is a duplicate.
+func TestLoadLogOutputStreamCaseDuplicate(t *testing.T) {
+	_, err := Load(writeConfig(t, minimalConfig+"\n[log]\noutput = [\"stderr\", \"STDERR\"]\n"))
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+}
+
 // JOGHD_LOG__OUTPUT takes a comma-separated list, as one variable cannot
 // hold a TOML array.
 func TestLoadLogEnvOverrides(t *testing.T) {

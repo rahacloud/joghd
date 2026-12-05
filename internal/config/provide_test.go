@@ -84,6 +84,13 @@ func TestProvideConfigLogFlags(t *testing.T) {
 			wantOutput: []string{"stderr", "/var/log/joghd.log"},
 		},
 		{
+			// A stream name in another case is the stream already listed.
+			name:       "log file names a stream",
+			params:     CLIParams{LogFile: "STDERR"},
+			wantFormat: "text",
+			wantOutput: []string{"stderr", "/var/log/joghd.log"},
+		},
+		{
 			name:       "log format overrides",
 			params:     CLIParams{LogFormat: "json"},
 			wantFormat: "json",

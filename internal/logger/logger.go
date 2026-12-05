@@ -64,13 +64,27 @@ func ParseFormat(format string) (Format, bool) {
 	}
 }
 
+// ParseOutput resolves a log.output entry. A name that matches
+// [OutputStderr] or [OutputStdout] ignoring case, as log.level and log.format
+// do, comes back in its canonical form; anything else is a file path and comes
+// back unchanged.
+func ParseOutput(out string) string {
+	for _, stream := range []string{OutputStderr, OutputStdout} {
+		if strings.EqualFold(out, stream) {
+			return stream
+		}
+	}
+
+	return out
+}
+
 // Options describes the logger to build.
 type Options struct {
 	Level  slog.Level
 	Format Format
 
 	// Outputs lists where every record goes: [OutputStderr], [OutputStdout]
-	// or a file path.
+	// (in any case, see [ParseOutput]) or a file path.
 	Outputs []string
 
 	// Stdout and Stderr are the standard streams; nil means os.Stdout and
@@ -105,7 +119,7 @@ func New(opts Options) (*Logger, error) {
 	for _, out := range opts.Outputs {
 		var w io.Writer
 
-		switch out {
+		switch ParseOutput(out) {
 		case OutputStderr:
 			w = stderr
 		case OutputStdout:

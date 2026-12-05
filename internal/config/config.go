@@ -360,8 +360,11 @@ func ProvideConfig(params CLIParams) (Sections, error) {
 
 	// The flag adds a file rather than replacing the outputs, so a console
 	// run still prints.
-	if params.LogFile != "" && !slices.Contains(cfg.Log.Output, params.LogFile) {
-		cfg.Log.Output = append(cfg.Log.Output, params.LogFile)
+	if params.LogFile != "" {
+		logFile := logger.ParseOutput(params.LogFile)
+		if !slices.Contains(cfg.Log.Output, logFile) {
+			cfg.Log.Output = append(cfg.Log.Output, logFile)
+		}
 	}
 
 	return Sections{
@@ -393,6 +396,11 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Log.Level == "" {
 		cfg.Log.Level = DefaultLogLevel
+	}
+	// "STDOUT" names the stream, as "INFO" names the level, rather than a
+	// file in the working directory.
+	for i, out := range cfg.Log.Output {
+		cfg.Log.Output[i] = logger.ParseOutput(out)
 	}
 
 	for name, a := range cfg.Alerters {

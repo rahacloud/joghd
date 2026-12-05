@@ -60,6 +60,27 @@ func TestParseFormat(t *testing.T) {
 	}
 }
 
+func TestParseOutput(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "stderr", want: OutputStderr},
+		{in: "STDERR", want: OutputStderr},
+		{in: "Stdout", want: OutputStdout},
+		{in: "/var/log/joghd.log", want: "/var/log/joghd.log"},
+		{in: "stderr.log", want: "stderr.log"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.in, func(t *testing.T) {
+			if got := ParseOutput(tc.in); got != tc.want {
+				t.Errorf("ParseOutput(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func newLogger(t *testing.T, opts Options) *Logger {
 	t.Helper()
 
@@ -103,6 +124,8 @@ func TestNewWritesToEveryOutput(t *testing.T) {
 		{name: "stdout", outputs: []string{OutputStdout}, wantStdout: true},
 		{name: "file", outputs: []string{path}, wantFile: true},
 		{name: "all", outputs: []string{OutputStderr, OutputStdout, path}, wantStderr: true, wantStdout: true, wantFile: true},
+		// A stream name in another case is the stream, not a file.
+		{name: "upper case streams", outputs: []string{"STDERR", "Stdout"}, wantStderr: true, wantStdout: true},
 	}
 
 	for _, tc := range tests {
