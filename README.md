@@ -79,6 +79,8 @@ without standing up a monitoring stack:
 - **Jittered scheduling**: targets sharing an interval do not all probe on the
   same instant
 - **Heartbeat**: an optional call to an external dead man's switch such as healthchecks.io, so you hear about it when Joghd itself stops
+- **Scheduled reports**: a cron-scheduled "Joghd is alive" message, summary or full status report per alerter, scoped to each alerter's companies
+- **Per-alerter kinds**: a channel can take only failures, only reports, or any mix of failure, reminder, recovery and report notifications
 - **Prometheus metrics**: an optional `/metrics` endpoint with each target's up/down state, latency, status code and certificate expiry, plus alert delivery counters, for Grafana dashboards and Alertmanager rules
 - **Configurable logging**: text or JSON records to stderr, stdout and log files, with `SIGHUP` reopening the files for `logrotate`
 - **Correlation IDs**: every alert carries a UUIDv7 that appears in the logs
@@ -199,6 +201,7 @@ enabled = true
 type = "telegram"
 enabled = true
 companies = ["Acme Corp"]  # only receives alerts for matching targets
+kinds = ["failure", "recovery", "report"]  # optional; default is every kind
 
 [alerters.team_mattermost]
 type = "mattermost"
@@ -220,6 +223,14 @@ username = "joghd@example.com"
 password = "app-password"
 from = "Joghd <joghd@example.com>"
 to = ["oncall@example.com", "ops@example.com"]
+
+# Scheduled reports (optional, continuous mode only, see "Reports").
+[[reports]]
+name = "daily"
+schedule = "0 0 * * *"        # cron expression, evaluated in time_zone
+time_zone = "Europe/Madrid"   # IANA name; default is the host's local zone
+include = "summary"           # "none", "summary" (default) or "full"
+alerters = ["oncall_email"]   # optional; default is every enabled alerter
 
 [[targets]]
 name = "Production API"
@@ -254,6 +265,10 @@ cert_expiry_warning = "-1s"
 
 `http.proxy` is the default route for every target and every alerter. It takes a proxy URL with an `http`, `https`, `socks5` or `socks5h` scheme, the literal `direct` for no proxy at all, or nothing, in which case HTTP traffic follows the standard `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables. A target or an alerter can set its own `proxy` with the same values; one that sets none inherits `http.proxy`, so a single setting covers both the checks and the alerts. `direct` also ignores the environment variables. Credentials in a proxy URL are accepted and redacted in the logs.
 
+### Notification kinds
+
+Joghd sends four kinds of notification: `failure` when a target goes down, `reminder` while it stays down, `recovery` when it comes back, and `report` on a schedule (see [Reports](#reports)). An alerter receives every kind unless it sets `kinds`, such as `kinds = ["report"]` for a channel that only wants reports or `kinds = ["failure", "recovery"]` for one that wants no reminders and no reports. `kinds` applies together with `companies`: an alerter receives a notification only when both allow it.
+
 ### Email alerts
 
 An alerter with `type = "smtp"` sends each alert as one plain-text email to every address in `to`. `host`, `from` and `to` are required. `tls` selects the encryption: `starttls` (the default) requires STARTTLS and fails rather than send in plain text, `tls` speaks TLS from the first byte (SMTPS), and `none` never encrypts and is only for a relay on a trusted network. `port` defaults to 587, 465 or 25 to match.
@@ -278,6 +293,30 @@ In `continuous` mode Joghd calls the URL when the scheduler starts and then ever
 
 `method` is `GET` (the default), `HEAD` or `POST`, `timeout` defaults to `http.timeout`, and `proxy` takes the same values as `http.proxy` and inherits it when unset. Any `2xx` answer is a success. A failed heartbeat is logged and counted in `joghd_heartbeat_failures_total`, and never stops a check or changes the exit code. The URL usually holds a secret token, so you can keep it out of the file with `JOGHD_HEARTBEAT__URL`.
 
+### Reports
+
+A `[[reports]]` entry sends a status report on a schedule through the alerters, so silence can be told apart from a monitor that has stopped. A configuration can hold several, for example a daily summary to email and a weekly full report to a manager's chat. Reports run only in `continuous` mode; a `oneshot` run logs that it skips them.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | names the report in its title, in the logs and in an alerter's routing; unique |
+| `schedule` | required | a five-field cron expression: minute, hour, day of month, month, day of week |
+| `time_zone` | the host's zone | an IANA zone name such as `Europe/Madrid`, in which `schedule` is read |
+| `include` | `summary` | `none`, `summary` or `full` |
+| `alerters` | every enabled alerter | the names of the alerters that receive the report |
+
+`schedule` takes `*`, numbers, ranges (`1-5`), steps (`*/6`, `8-18/2`), lists (`0,30`), month and weekday names (`jan`, `mon`), and the shorthands `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly`. Some examples: `0 0 * * *` at midnight, `0 8 * * 1-5` at 08:00 on weekdays, `0 */6 * * *` every six hours. The schedule follows the wall clock of `time_zone`, so `0 8 * * *` stays at 08:00 when daylight saving time starts or ends. A time that the change skips, such as 02:30 on the night the clocks go forward, fires once at the end of the gap; a time that the change repeats fires once, at its first occurrence. The time zone database is built into the binary, so a host without one still accepts any IANA name.
+
+The content grows with `include`:
+
+- `none` says only that Joghd is alive, how many targets it watches, and the period the report covers.
+- `summary` adds the counts of the period: targets up and down, checks run, failed checks, and the longest outage with its target.
+- `full` adds one line per target with its state, the latency of its latest check, its failed and total checks, and the time of its last failure.
+
+Telegram and Mattermost receive the report as formatted text, email as plain text. A report covers the time since the previous report of the same name, and each report counts on its own, so a daily report does not reset a weekly one. The counters are kept in memory, so the first report after Joghd starts covers only the time since the start and says so.
+
+An alerter with a `companies` list receives a report that holds only those companies' targets, and none at all when it has no target in the report; a catch-all alerter receives every target. An alerter with `kinds` that leaves out `report` receives no report, even when a report names it.
+
 ### Metrics
 
 Set `metrics.listen` to a `host:port`, such as `"127.0.0.1:9469"`, and Joghd serves Prometheus metrics at `/metrics` on it. It is off by default, Joghd refuses to start if the address is taken, and the endpoint has no authentication, so bind it to localhost or a private address. Metrics only mean something in `continuous` mode.
@@ -293,8 +332,8 @@ Every per-target series carries the labels `target`, `company` and `scheme` (`ht
 | `joghd_target_last_check_timestamp_seconds` | when the latest check ran |
 | `joghd_target_cert_expiry_timestamp_seconds` | when the HTTPS certificate expires; kept through a failed handshake |
 | `joghd_checks_total{result}` | checks run, `result` is `success` or `failure` |
-| `joghd_alerts_sent_total{alerter,kind}` | alerts delivered, `kind` is `failure`, `reminder` or `recovery` |
-| `joghd_alert_failures_total{alerter,kind}` | alerts an alerter failed to deliver |
+| `joghd_alerts_sent_total{alerter,kind}` | alerts and reports delivered, `kind` is `failure`, `reminder`, `recovery` or `report` |
+| `joghd_alert_failures_total{alerter,kind}` | alerts and reports an alerter failed to deliver |
 | `joghd_heartbeats_total` | heartbeats the external service accepted |
 | `joghd_heartbeat_failures_total` | heartbeats that failed or that the service refused |
 | `joghd_build_info{version,commit}` | always `1` |
@@ -434,6 +473,14 @@ back to healthy.
 ### Does it support ICMP ping, TCP ports, or DNS checks?
 
 TCP ports, yes: a `tcp://host:port` target is a TCP connect check (see [TCP checks](#tcp-checks)). ICMP ping and DNS checks are not supported.
+
+### How do I know Joghd itself is still running?
+
+A stopped monitor sends no alerts of its own, so silence alone proves nothing. Add a `[[reports]]` entry, for example a daily `include = "none"` report, and a missing report tells you that Joghd stopped (see [Reports](#reports)). For an alert that needs nobody to notice a missing message, scrape `/metrics` and alert on `up{job="joghd"} == 0` or `absent(joghd_build_info)` (see [Metrics](#metrics)).
+
+### Can it send a daily summary?
+
+Yes. A `[[reports]]` entry sends a report on any cron schedule, in any time zone, with only the alive message, a summary or one line per target (see [Reports](#reports)).
 
 ### Can I graph it or alert on it from Prometheus?
 

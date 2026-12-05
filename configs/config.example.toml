@@ -92,6 +92,10 @@ fail_suffix = false
 # missing list makes the instance a catch-all that receives every alert.
 # A non-empty list restricts the instance to targets whose `company`
 # matches. Catch-all instances still receive company-matched alerts.
+#
+# Each instance also supports an optional `kinds` list: "failure",
+# "reminder", "recovery" and "report". An empty or missing list receives
+# every kind; kinds = ["report"] makes a channel that only gets reports.
 
 # Enable this once the credentials below are real; the placeholders would
 # otherwise send every alert to a bot token that does not exist.
@@ -113,8 +117,11 @@ enabled = false
 bot_token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
 chat_id = "-1009876543210"
 timeout = "10s"
-# Only receives alerts whose target.company is "Acme Corp".
+# Only receives alerts whose target.company is "Acme Corp", and reports that
+# hold only Acme Corp's targets.
 companies = ["Acme Corp"]
+# Optional: no reminders for this channel.
+# kinds = ["failure", "recovery", "report"]
 
 [alerters.team_mattermost]
 type = "mattermost"
@@ -154,6 +161,29 @@ timeout = "10s"
 # SMTP cannot go through an HTTP proxy: use "direct" or a socks5:// proxy
 # when http.proxy is an HTTP proxy.
 # proxy = "direct"
+
+# Scheduled reports, each defined as [[reports]]. They only run in
+# continuous mode. A report covers the time since the previous report of the
+# same name; the first one after a start covers the time since the start.
+[[reports]]
+name = "daily"
+# Five-field cron expression (minute hour day-of-month month day-of-week),
+# evaluated in time_zone. Also @hourly, @daily, @weekly, @monthly, @yearly.
+schedule = "0 0 * * *"
+# Optional: IANA zone name. Defaults to the host's local zone.
+time_zone = "Europe/Madrid"
+# Optional: "none" (only "Joghd is alive"), "summary" (default: counts of
+# targets, checks, failures and the longest outage) or "full" (plus one line
+# per target).
+include = "summary"
+# Optional: the alerters that receive it. Defaults to every enabled alerter.
+alerters = ["oncall_email"]
+
+# [[reports]]
+# name = "weekly"
+# schedule = "0 8 * * mon"
+# include = "full"
+# alerters = ["team_mattermost"]
 
 # Define targets to monitor
 # Each target is defined as [[targets]]
