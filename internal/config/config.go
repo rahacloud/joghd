@@ -344,19 +344,15 @@ func Load(configPath string) (*Config, error) {
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: EnvPrefix,
 		TransformFunc: func(key, value string) (string, any) {
-			key = strings.ToLower(strings.TrimPrefix(key, EnvPrefix))
-			key = strings.ReplaceAll(key, "__", ".")
+			key = strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(key, EnvPrefix)), "__", ".")
 
-			// A list cannot be written in one variable otherwise. Spaces
-			// around a comma are dropped, so "stdout, stderr" does not
-			// open a file named " stderr".
-			if key == "log.output" {
-				items := strings.Split(value, ",")
-				for i := range items {
-					items[i] = strings.TrimSpace(items[i])
-				}
-
-				return key, items
+			// A variable holds one string, so a list is written
+			// comma-separated, e.g. JOGHD_LOG__OUTPUT=stdout,/var/log/joghd.log
+			// or JOGHD_ALERTERS__A__KINDS=failure,report. Spaces around a
+			// comma are dropped, so "stdout, stderr" does not open a file
+			// named " stderr".
+			if key == "log.output" || strings.HasSuffix(key, ".kinds") {
+				return key, splitList(value)
 			}
 
 			return key, value
@@ -379,6 +375,20 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// splitList splits a comma-separated environment value into its trimmed,
+// non-empty items.
+func splitList(value string) []string {
+	var items []string
+
+	for item := range strings.SplitSeq(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+
+	return items
 }
 
 // loader decodes individual configuration subtrees out of a koanf instance.

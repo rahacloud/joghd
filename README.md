@@ -378,6 +378,7 @@ Environment variables override config file values (prefix: `JOGHD_`):
 | `JOGHD_ALERTERS__<NAME>__PASSWORD`    | SMTP password for instance `<name>`                           |
 | `JOGHD_HEARTBEAT__URL`                | Heartbeat URL of the external dead man's switch               |
 | `JOGHD_HEARTBEAT__INTERVAL`           | Time between two heartbeats in continuous mode, e.g. `1m`     |
+| `JOGHD_ALERTERS__<NAME>__KINDS`       | Kinds for instance `<name>`, comma-separated                  |
 
 Env variables use `__` (double underscore) to separate structural levels,
 matching the koanf provider — e.g. `JOGHD_ALERTERS__RAHACLOUD__BOT_TOKEN`

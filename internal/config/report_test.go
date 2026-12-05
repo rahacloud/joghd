@@ -134,3 +134,36 @@ func TestReportConfigReceivers(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadKindsFromEnv(t *testing.T) {
+	tests := []struct {
+		value string
+		want  []domain.Kind
+	}{
+		{value: "report", want: []domain.Kind{domain.KindReport}},
+		{value: "failure,report", want: []domain.Kind{domain.KindFailure, domain.KindReport}},
+		{value: " failure , recovery ,", want: []domain.Kind{domain.KindFailure, domain.KindRecovery}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("JOGHD_ALERTERS__TEAM_CHAT__KINDS", tc.value)
+
+			cfg, err := Load(writeConfig(t, minimalConfig+`
+[alerters.team_chat]
+type = "telegram"
+enabled = true
+bot_token = "t"
+chat_id = "c"
+kinds = ["reminder"]
+`))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			if got := cfg.Alerters["team_chat"].Kinds; !slices.Equal(got, tc.want) {
+				t.Errorf("kinds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
