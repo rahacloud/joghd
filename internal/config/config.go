@@ -8,11 +8,11 @@ package config
 
 import (
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +26,7 @@ import (
 
 	"github.com/rahacloud/joghd/internal/alerter"
 	"github.com/rahacloud/joghd/internal/domain"
+	"github.com/rahacloud/joghd/internal/logger"
 	"github.com/rahacloud/joghd/internal/proxy"
 )
 
@@ -62,30 +63,20 @@ const (
 // could stall health checking indefinitely.
 const AlertFanoutTimeout = 30 * time.Second
 
-// logLevels maps app.log_level onto slog levels.
-var logLevels = map[string]slog.Level{
-	"debug": slog.LevelDebug,
-	"info":  slog.LevelInfo,
-	"warn":  slog.LevelWarn,
-	"error": slog.LevelError,
-}
-
-// ParseLogLevel resolves an app.log_level value. The bool reports whether the
-// value was recognised.
-func ParseLogLevel(level string) (slog.Level, bool) {
-	l, ok := logLevels[strings.ToLower(level)]
-	return l, ok
-}
-
 // CLIParams holds command-line parameters supplied before fx starts.
 type CLIParams struct {
 	ConfigPath string
 	Mode       string
+
+	// LogFile is added to log.output; LogFormat overrides log.format.
+	LogFile   string
+	LogFormat string
 }
 
 // Config holds all application configuration.
 type Config struct {
 	App      AppConfig                `koanf:"app"`
+	Log      LogConfig                `koanf:"log"`
 	HTTP     HTTPConfig               `koanf:"http"`
 	Retry    RetryConfig              `koanf:"retry"`
 	Metrics  MetricsConfig            `koanf:"metrics"`
@@ -100,6 +91,7 @@ type Sections struct {
 	fx.Out
 
 	App      AppConfig
+	Log      LogConfig
 	HTTP     HTTPConfig
 	Retry    RetryConfig
 	Metrics  MetricsConfig
@@ -118,10 +110,28 @@ const (
 
 // AppConfig holds application-level settings.
 type AppConfig struct {
-	Mode               string `koanf:"mode"`
-	LogLevel           string `koanf:"log_level"`
-	Concurrency        int    `koanf:"concurrency"`
-	ReminderMultiplier int    `koanf:"reminder_multiplier"`
+	Mode string `koanf:"mode"`
+
+	// LogLevel is the deprecated spelling of log.level, kept for one
+	// release. log.level wins when both are set.
+	LogLevel string `koanf:"log_level"`
+
+	Concurrency        int `koanf:"concurrency"`
+	ReminderMultiplier int `koanf:"reminder_multiplier"`
+}
+
+// LogConfig holds the log settings.
+type LogConfig struct {
+	// Level is debug, info, warn or error. Empty takes app.log_level, then
+	// the default.
+	Level string `koanf:"level"`
+
+	// Format is text or json.
+	Format string `koanf:"format"`
+
+	// Output lists where every record goes: "stderr", "stdout" or a file
+	// path. A file is opened in append mode and created if missing.
+	Output []string `koanf:"output"`
 }
 
 // HTTPConfig holds HTTP client settings.
@@ -218,8 +228,14 @@ func Load(configPath string) (*Config, error) {
 		Prefix: EnvPrefix,
 		TransformFunc: func(key, value string) (string, any) {
 			key = strings.ToLower(strings.TrimPrefix(key, EnvPrefix))
+			key = strings.ReplaceAll(key, "__", ".")
 
-			return strings.ReplaceAll(key, "__", "."), value
+			// A list cannot be written in one variable otherwise.
+			if key == "log.output" {
+				return key, strings.Split(value, ",")
+			}
+
+			return key, value
 		},
 	}), nil); err != nil {
 		return nil, fmt.Errorf("loading env config: %w", err)
@@ -269,6 +285,11 @@ func decodeSections(l *loader) (*Config, error) {
 		return nil, err
 	}
 
+	logCfg, err := l.Section[LogConfig]("log")
+	if err != nil {
+		return nil, err
+	}
+
 	httpCfg, err := l.Section[HTTPConfig]("http")
 	if err != nil {
 		return nil, err
@@ -296,6 +317,7 @@ func decodeSections(l *loader) (*Config, error) {
 
 	return &Config{
 		App:      app,
+		Log:      logCfg,
 		HTTP:     httpCfg,
 		Retry:    retry,
 		Metrics:  metrics,
@@ -320,8 +342,24 @@ func ProvideConfig(params CLIParams) (Sections, error) {
 		cfg.App.Mode = params.Mode
 	}
 
+	if params.LogFormat != "" {
+		if _, ok := logger.ParseFormat(params.LogFormat); !ok {
+			return Sections{}, fmt.Errorf("-log-format flag: invalid format %q (must be %q or %q)",
+				params.LogFormat, logger.FormatText, logger.FormatJSON)
+		}
+
+		cfg.Log.Format = params.LogFormat
+	}
+
+	// The flag adds a file rather than replacing the outputs, so a console
+	// run still prints.
+	if params.LogFile != "" && !slices.Contains(cfg.Log.Output, params.LogFile) {
+		cfg.Log.Output = append(cfg.Log.Output, params.LogFile)
+	}
+
 	return Sections{
 		App:      cfg.App,
+		Log:      cfg.Log,
 		HTTP:     cfg.HTTP,
 		Retry:    cfg.Retry,
 		Metrics:  cfg.Metrics,
@@ -343,6 +381,13 @@ func applySMTPDefaults(a *AlerterConfig) {
 }
 
 func applyDefaults(cfg *Config) {
+	if cfg.Log.Level == "" {
+		cfg.Log.Level = cfg.App.LogLevel
+	}
+	if cfg.Log.Level == "" {
+		cfg.Log.Level = DefaultLogLevel
+	}
+
 	for name, a := range cfg.Alerters {
 		if a.Timeout == 0 {
 			a.Timeout = DefaultAlerterTimeout
@@ -389,8 +434,12 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("app.mode: %w", err)
 	}
 
-	if _, ok := ParseLogLevel(cfg.App.LogLevel); !ok {
+	if _, ok := logger.ParseLevel(cfg.App.LogLevel); cfg.App.LogLevel != "" && !ok {
 		return fmt.Errorf("invalid app.log_level: %q (must be debug, info, warn or error)", cfg.App.LogLevel)
+	}
+
+	if err := validateLog(cfg.Log); err != nil {
+		return err
 	}
 
 	// A non-positive value would turn the checker's semaphore into an
@@ -435,6 +484,32 @@ func validate(cfg *Config) error {
 func validateMode(mode string) error {
 	if mode != ModeOneshot && mode != ModeContinuous {
 		return fmt.Errorf("invalid mode: %q (must be %q or %q)", mode, ModeOneshot, ModeContinuous)
+	}
+
+	return nil
+}
+
+func validateLog(l LogConfig) error {
+	if _, ok := logger.ParseLevel(l.Level); !ok {
+		return fmt.Errorf("invalid log.level: %q (must be debug, info, warn or error)", l.Level)
+	}
+
+	if _, ok := logger.ParseFormat(l.Format); !ok {
+		return fmt.Errorf("invalid log.format: %q (must be %q or %q)", l.Format, logger.FormatText, logger.FormatJSON)
+	}
+
+	if len(l.Output) == 0 {
+		return fmt.Errorf("log.output needs at least one destination")
+	}
+
+	for i, out := range l.Output {
+		if strings.TrimSpace(out) == "" {
+			return fmt.Errorf("log.output[%d] is empty", i)
+		}
+		// Two handlers on one file would write every record twice.
+		if slices.Contains(l.Output[:i], out) {
+			return fmt.Errorf("log.output[%d]: %q is listed twice", i, out)
+		}
 	}
 
 	return nil

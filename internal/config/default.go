@@ -1,15 +1,22 @@
 package config
 
-import "time"
+import (
+	"time"
+
+	"github.com/rahacloud/joghd/internal/logger"
+)
 
 // Default returns a Config with default values.
 func Default() Config {
 	return Config{
 		App: AppConfig{
 			Mode:               ModeOneshot,
-			LogLevel:           DefaultLogLevel,
 			Concurrency:        DefaultConcurrency,
 			ReminderMultiplier: DefaultReminderMultiplier,
+		},
+		Log: LogConfig{
+			Format: string(logger.FormatText),
+			Output: []string{logger.OutputStderr},
 		},
 		HTTP: HTTPConfig{
 			Timeout:             DefaultHTTPTimeout,

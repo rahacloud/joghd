@@ -8,7 +8,8 @@
 //
 // Usage:
 //
-//	joghd [-config path] [-mode oneshot|continuous] [-quiet] [-version]
+//	joghd [-config path] [-mode oneshot|continuous] [-log-file path]
+//	      [-log-format text|json] [-quiet] [-version]
 //
 // See https://github.com/rahacloud/joghd for the configuration reference.
 package main
@@ -21,7 +22,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/pterm/pterm"
@@ -32,6 +32,7 @@ import (
 	"github.com/rahacloud/joghd/internal/checker"
 	"github.com/rahacloud/joghd/internal/config"
 	"github.com/rahacloud/joghd/internal/domain"
+	"github.com/rahacloud/joghd/internal/logger"
 	"github.com/rahacloud/joghd/internal/metrics"
 	"github.com/rahacloud/joghd/internal/proxy"
 	"github.com/rahacloud/joghd/internal/scheduler"
@@ -68,6 +69,8 @@ func printBanner() {
 func main() {
 	configPath := flag.String("config", "config.toml", "Path to configuration file")
 	mode := flag.String("mode", "", "Run mode: oneshot or continuous (overrides config)")
+	logFile := flag.String("log-file", "", "Also write logs to this file (added to log.output)")
+	logFormat := flag.String("log-format", "", "Log format: text or json (overrides config)")
 	quiet := flag.Bool("quiet", false, "Suppress the startup banner")
 	showVersion := flag.Bool("version", false, "Show version information and exit")
 	flag.Parse()
@@ -86,6 +89,8 @@ func main() {
 		fx.Supply(config.CLIParams{
 			ConfigPath: *configPath,
 			Mode:       *mode,
+			LogFile:    *logFile,
+			LogFormat:  *logFormat,
 		}),
 
 		fx.WithLogger(func(log *slog.Logger) fxevent.Logger {
@@ -125,16 +130,46 @@ func main() {
 	app.Run()
 }
 
-func provideLogger(appCfg config.AppConfig) *slog.Logger {
-	// Configuration validation guarantees the level parses.
-	logLevel, _ := config.ParseLogLevel(appCfg.LogLevel)
+// provideLogger opens the log outputs, makes the logger the default, and
+// closes the log files when the application stops. Outside Windows, SIGHUP
+// reopens them while the application runs.
+func provideLogger(lc fx.Lifecycle, logCfg config.LogConfig, appCfg config.AppConfig) (*slog.Logger, error) {
+	// Configuration validation guarantees the level and the format parse.
+	level, _ := logger.ParseLevel(logCfg.Level)
+	format, _ := logger.ParseFormat(logCfg.Format)
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level: logLevel,
-	}))
-	slog.SetDefault(logger)
+	l, err := logger.New(logger.Options{
+		Level:   level,
+		Format:  format,
+		Outputs: logCfg.Output,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("log.output: %w", err)
+	}
 
-	return logger
+	slog.SetDefault(l.Logger)
+
+	if appCfg.LogLevel != "" {
+		l.Warn("app.log_level is deprecated and will be removed in the next release; use log.level",
+			"app.log_level", appCfg.LogLevel, "log.level", logCfg.Level)
+	}
+
+	stop := func() {}
+
+	lc.Append(fx.Hook{
+		OnStart: func(_ context.Context) error {
+			stop = l.ReopenOnSignal()
+
+			return nil
+		},
+		OnStop: func(_ context.Context) error {
+			stop()
+
+			return l.Close()
+		},
+	})
+
+	return l.Logger, nil
 }
 
 // provideHTTPClient builds the shared HTTP client and ties its connection pool

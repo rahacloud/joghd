@@ -22,6 +22,32 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 			wantErr: "app.log_level",
 		},
 		{
+			name:    "unknown log.level",
+			body:    minimalConfig + "\n[log]\nlevel = \"verbose\"\n",
+			wantErr: "log.level",
+		},
+		{
+			name:    "unknown log.format",
+			body:    minimalConfig + "\n[log]\nformat = \"logfmt\"\n",
+			wantErr: "log.format",
+		},
+		{
+			name:    "no log output",
+			body:    minimalConfig + "\n[log]\noutput = []\n",
+			wantErr: "log.output needs at least one destination",
+		},
+		{
+			name:    "empty log output",
+			body:    minimalConfig + "\n[log]\noutput = [\"stderr\", \" \"]\n",
+			wantErr: "log.output[1] is empty",
+		},
+		{
+			// Two handlers on one file would write every record twice.
+			name:    "duplicate log output",
+			body:    minimalConfig + "\n[log]\noutput = [\"/tmp/joghd.log\", \"/tmp/joghd.log\"]\n",
+			wantErr: "listed twice",
+		},
+		{
 			// An unbuffered semaphore would block every check forever.
 			name:    "zero concurrency",
 			body:    "[app]\nmode = \"oneshot\"\nconcurrency = 0\n" + targetsBlock,

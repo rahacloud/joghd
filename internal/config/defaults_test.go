@@ -88,15 +88,6 @@ to = ["ops@example.com"]
 	}
 }
 
-func TestParseLogLevel(t *testing.T) {
-	if _, ok := ParseLogLevel("DEBUG"); !ok {
-		t.Error(`ParseLogLevel("DEBUG") should be case-insensitive`)
-	}
-	if _, ok := ParseLogLevel("trace"); ok {
-		t.Error(`ParseLogLevel("trace") should not be recognised`)
-	}
-}
-
 // The built-in defaults plus a single target must pass validation, otherwise
 // the shipped defaults are unusable.
 func TestDefaultIsValid(t *testing.T) {

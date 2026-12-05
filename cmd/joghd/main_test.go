@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -231,7 +233,11 @@ func TestProvideLoggerLevels(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.level, func(t *testing.T) {
-			logger := provideLogger(config.AppConfig{LogLevel: tc.level})
+			logger, err := provideLogger(fxtest.NewLifecycle(t),
+				config.LogConfig{Level: tc.level, Format: "text", Output: []string{"stderr"}}, config.AppConfig{})
+			if err != nil {
+				t.Fatalf("provideLogger: %v", err)
+			}
 
 			if got := logger.Enabled(t.Context(), slog.LevelDebug); got != tc.wantDebug {
 				t.Errorf("debug enabled = %v, want %v", got, tc.wantDebug)
@@ -240,6 +246,47 @@ func TestProvideLoggerLevels(t *testing.T) {
 				t.Errorf("error enabled = %v, want %v", got, tc.wantErrors)
 			}
 		})
+	}
+}
+
+// A file output is created at startup, written to while the application
+// runs, and closed when it stops.
+func TestProvideLoggerFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "joghd.log")
+	lc := fxtest.NewLifecycle(t)
+
+	logger, err := provideLogger(lc,
+		config.LogConfig{Level: "info", Format: "json", Output: []string{path}}, config.AppConfig{LogLevel: "info"})
+	if err != nil {
+		t.Fatalf("provideLogger: %v", err)
+	}
+
+	lc.RequireStart()
+	logger.Info("Joghd starting")
+	lc.RequireStop()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the log file: %v", err)
+	}
+
+	for _, want := range []string{"app.log_level is deprecated", `"msg":"Joghd starting"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("log file %q lacks %q", b, want)
+		}
+	}
+}
+
+func TestProvideLoggerFailsOnUnopenableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "joghd.log")
+
+	_, err := provideLogger(fxtest.NewLifecycle(t),
+		config.LogConfig{Level: "info", Format: "text", Output: []string{path}}, config.AppConfig{})
+	if err == nil {
+		t.Fatal("expected an error for a file in a missing directory, got nil")
+	}
+	if !strings.Contains(err.Error(), "log.output") || !strings.Contains(err.Error(), path) {
+		t.Errorf("error %q should name log.output and the path", err)
 	}
 }
 

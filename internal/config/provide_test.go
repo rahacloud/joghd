@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestProvideConfigExposesEverySection(t *testing.T) {
 	sections, err := ProvideConfig(CLIParams{ConfigPath: writeConfig(t, minimalConfig)})
@@ -10,6 +13,9 @@ func TestProvideConfigExposesEverySection(t *testing.T) {
 
 	if sections.App.Mode != ModeOneshot {
 		t.Errorf("app.mode = %q, want %q", sections.App.Mode, ModeOneshot)
+	}
+	if sections.Log.Level != DefaultLogLevel {
+		t.Errorf("log.level = %q, want %q", sections.Log.Level, DefaultLogLevel)
 	}
 	if sections.HTTP.Timeout != DefaultHTTPTimeout {
 		t.Errorf("http.timeout = %s, want %s", sections.HTTP.Timeout, DefaultHTTPTimeout)
@@ -46,5 +52,72 @@ func TestProvideConfigModeFlag(t *testing.T) {
 func TestProvideConfigPropagatesLoadErrors(t *testing.T) {
 	if _, err := ProvideConfig(CLIParams{ConfigPath: writeConfig(t, "[app]\nmode = \"oneshot\"\n")}); err == nil {
 		t.Error("expected the underlying validation error to propagate, got nil")
+	}
+}
+
+func TestProvideConfigLogFlags(t *testing.T) {
+	path := writeConfig(t, minimalConfig+"\n[log]\nformat = \"text\"\noutput = [\"stderr\", \"/var/log/joghd.log\"]\n")
+
+	tests := []struct {
+		name       string
+		params     CLIParams
+		wantFormat string
+		wantOutput []string
+		wantErr    bool
+	}{
+		{
+			name:       "no flags",
+			wantFormat: "text",
+			wantOutput: []string{"stderr", "/var/log/joghd.log"},
+		},
+		{
+			// -log-file adds a file, so a console run still prints.
+			name:       "log file is added",
+			params:     CLIParams{LogFile: "/tmp/joghd.log"},
+			wantFormat: "text",
+			wantOutput: []string{"stderr", "/var/log/joghd.log", "/tmp/joghd.log"},
+		},
+		{
+			name:       "log file already listed",
+			params:     CLIParams{LogFile: "/var/log/joghd.log"},
+			wantFormat: "text",
+			wantOutput: []string{"stderr", "/var/log/joghd.log"},
+		},
+		{
+			name:       "log format overrides",
+			params:     CLIParams{LogFormat: "json"},
+			wantFormat: "json",
+			wantOutput: []string{"stderr", "/var/log/joghd.log"},
+		},
+		{
+			name:    "invalid log format",
+			params:  CLIParams{LogFormat: "xml"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.params.ConfigPath = path
+
+			sections, err := ProvideConfig(tc.params)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error, got nil")
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("ProvideConfig: %v", err)
+			}
+
+			if sections.Log.Format != tc.wantFormat {
+				t.Errorf("log.format = %q, want %q", sections.Log.Format, tc.wantFormat)
+			}
+			if !slices.Equal(sections.Log.Output, tc.wantOutput) {
+				t.Errorf("log.output = %q, want %q", sections.Log.Output, tc.wantOutput)
+			}
+		})
 	}
 }
