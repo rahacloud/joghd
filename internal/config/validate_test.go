@@ -232,6 +232,52 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\nproxy = \"http://127.0.0.1:3128\"\n",
 			wantErr: "cannot carry SMTP",
 		},
+		{
+			name:    "alerter with an unknown kind",
+			body:    minimalConfig + "\n[alerters.raha]\ntype = \"telegram\"\nenabled = true\nbot_token = \"t\"\nchat_id = \"c\"\nkinds = [\"failure\", \"digest\"]\n",
+			wantErr: `alerters.raha.kinds: unknown kind "digest"`,
+		},
+		{
+			name:    "report without a name",
+			body:    minimalConfig + "\n[[reports]]\nschedule = \"@daily\"\n",
+			wantErr: "reports[0]: name is required",
+		},
+		{
+			name:    "reports sharing a name",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"@daily\"\n[[reports]]\nname = \"daily\"\nschedule = \"@hourly\"\n",
+			wantErr: `reports[1]: duplicate name "daily"`,
+		},
+		{
+			name:    "report without a schedule",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\n",
+			wantErr: "schedule is required",
+		},
+		{
+			name:    "report with a bad schedule",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"0 25 * * *\"\n",
+			wantErr: "reports[0] (daily): schedule: cron hour field",
+		},
+		{
+			// February 30 parses but never comes.
+			name:    "report whose schedule never matches",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"0 0 30 2 *\"\n",
+			wantErr: "never matches",
+		},
+		{
+			name:    "report with an unknown time zone",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"@daily\"\ntime_zone = \"Mars/Olympus\"\n",
+			wantErr: "reports[0] (daily): time_zone",
+		},
+		{
+			name:    "report with an unknown include level",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"@daily\"\ninclude = \"everything\"\n",
+			wantErr: `include "everything"`,
+		},
+		{
+			name:    "report naming a missing alerter",
+			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"@daily\"\nalerters = [\"nobody\"]\n",
+			wantErr: `no alerter is named "nobody"`,
+		},
 	}
 
 	for _, tc := range tests {

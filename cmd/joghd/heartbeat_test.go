@@ -132,7 +132,7 @@ func TestRegisterRunnerContinuousPingsHeartbeat(t *testing.T) {
 	lc := fxtest.NewLifecycle(t)
 	chk := &stubChecker{success: true}
 	alt := &stubAlerter{}
-	sched := scheduler.New(chk, alt, metrics.Nop{}, testTargets(), config.AppConfig{})
+	sched := scheduler.New(chk, alt, metrics.Nop{}, provideReportStore(testTargets(), nil), testTargets(), config.AppConfig{})
 	hb := newTestHeartbeat(t, srv.URL+"/ping/abc", false)
 
 	if err := registerRunner(lc, &stubShutdowner{}, config.AppConfig{Mode: config.ModeContinuous},

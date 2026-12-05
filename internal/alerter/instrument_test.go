@@ -2,6 +2,7 @@ package alerter
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/rahacloud/joghd/internal/domain"
@@ -9,11 +10,13 @@ import (
 
 type recordingObserver struct {
 	alerters []string
+	kinds    []domain.Kind
 	errs     []error
 }
 
-func (o *recordingObserver) ObserveAlert(alerter string, _ domain.Alert, err error) {
+func (o *recordingObserver) ObserveAlert(alerter string, kind domain.Kind, err error) {
 	o.alerters = append(o.alerters, alerter)
+	o.kinds = append(o.kinds, kind)
 	o.errs = append(o.errs, err)
 }
 
@@ -42,5 +45,22 @@ func TestInstrumentedInsideFilterSkipsDroppedAlerts(t *testing.T) {
 
 	if len(obs.alerters) != 0 {
 		t.Fatalf("observed %v, want nothing for an alert the filter dropped", obs.alerters)
+	}
+}
+
+func TestInstrumentedLabelsDeliveriesByKind(t *testing.T) {
+	obs := &recordingObserver{}
+	a := NewInstrumented(&stubAlerter{name: "rahacloud"}, obs)
+
+	if err := a.Send(t.Context(), alertFor("raha")); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := a.SendReport(t.Context(), domain.Report{Name: "daily"}); err != nil {
+		t.Fatalf("SendReport: %v", err)
+	}
+
+	want := []domain.Kind{domain.KindFailure, domain.KindReport}
+	if !slices.Equal(obs.kinds, want) {
+		t.Errorf("observed kinds %v, want %v", obs.kinds, want)
 	}
 }

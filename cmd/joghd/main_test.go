@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/fx"
@@ -21,6 +24,7 @@ import (
 	"github.com/rahacloud/joghd/internal/config"
 	"github.com/rahacloud/joghd/internal/domain"
 	"github.com/rahacloud/joghd/internal/metrics"
+	"github.com/rahacloud/joghd/internal/report"
 	"github.com/rahacloud/joghd/internal/scheduler"
 )
 
@@ -53,10 +57,11 @@ func (s *stubChecker) CheckAll(ctx context.Context, targets []domain.Target) []d
 	return results
 }
 
-// stubAlerter records the alerts it was asked to send.
+// stubAlerter records the alerts and reports it was asked to send.
 type stubAlerter struct {
 	mu       sync.Mutex
 	sent     []domain.Alert
+	reports  []domain.Report
 	err      error
 	deadline bool
 }
@@ -67,6 +72,15 @@ func (s *stubAlerter) Send(ctx context.Context, alert domain.Alert) error {
 
 	_, s.deadline = ctx.Deadline()
 	s.sent = append(s.sent, alert)
+
+	return s.err
+}
+
+func (s *stubAlerter) SendReport(_ context.Context, report domain.Report) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.reports = append(s.reports, report)
 
 	return s.err
 }
@@ -213,7 +227,7 @@ func TestProvideAlerter(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := provideAlerter(tc.alerters, metrics.Nop{})
+			got, err := provideAlerter(tc.alerters, nil, metrics.Nop{})
 
 			if tc.wantErr {
 				if err == nil {
@@ -335,7 +349,7 @@ func TestRegisterRunnerContinuousRunsAndStops(t *testing.T) {
 	lc := fxtest.NewLifecycle(t)
 	chk := &stubChecker{success: true}
 	alt := &stubAlerter{}
-	sched := scheduler.New(chk, alt, metrics.Nop{}, testTargets(), config.AppConfig{})
+	sched := scheduler.New(chk, alt, metrics.Nop{}, provideReportStore(testTargets(), nil), testTargets(), config.AppConfig{})
 
 	if err := registerRunner(lc, &stubShutdowner{}, config.AppConfig{Mode: config.ModeContinuous},
 		chk, alt, testTargets(), sched, nil); err != nil {
@@ -406,4 +420,111 @@ func waitFor(t *testing.T, cond func() bool, msg string) {
 	}
 
 	t.Fatal(msg)
+}
+
+func newReportRunner(t *testing.T, alt alerter.Alerter) *report.Runner {
+	t.Helper()
+
+	reports := []config.ReportConfig{{Name: "minutely", Schedule: "* * * * *", TimeZone: "UTC", Include: domain.ReportIncludeNone}}
+
+	runner, err := provideReportRunner(reports, provideReportStore(testTargets(), reports), alt)
+	if err != nil {
+		t.Fatalf("provideReportRunner: %v", err)
+	}
+
+	return runner
+}
+
+func TestRegisterReportsContinuousSends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lc := fxtest.NewLifecycle(t)
+		alt := &stubAlerter{}
+
+		registerReports(lc, config.AppConfig{Mode: config.ModeContinuous}, newReportRunner(t, alt))
+
+		lc.RequireStart()
+		synctest.Sleep(90 * time.Second)
+		lc.RequireStop()
+		synctest.Wait()
+
+		alt.mu.Lock()
+		defer alt.mu.Unlock()
+
+		if len(alt.reports) != 1 || alt.reports[0].Name != "minutely" {
+			t.Errorf("sent %d reports, want the one due in the first minute", len(alt.reports))
+		}
+	})
+}
+
+func TestRegisterReportsSkipsOneshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lc := fxtest.NewLifecycle(t)
+		alt := &stubAlerter{}
+
+		registerReports(lc, config.AppConfig{Mode: config.ModeOneshot}, newReportRunner(t, alt))
+
+		lc.RequireStart()
+		synctest.Sleep(5 * time.Minute)
+		lc.RequireStop()
+
+		alt.mu.Lock()
+		defer alt.mu.Unlock()
+
+		if len(alt.reports) != 0 {
+			t.Errorf("sent %d reports in oneshot mode, want none", len(alt.reports))
+		}
+	})
+}
+
+// The alerters a report names receive it; the others do not, whatever their
+// kinds say. provideAlerter is checked end to end through its composite.
+func TestProvideAlerterRoutesReports(t *testing.T) {
+	var hits sync.Map
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count, _ := hits.LoadOrStore(r.URL.Path, new(atomic.Int64))
+		count.(*atomic.Int64).Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	mattermost := func(path string, kinds ...domain.Kind) config.AlerterConfig {
+		return config.AlerterConfig{
+			Type: config.AlerterTypeMattermost, Enabled: true, WebhookURL: srv.URL + path, Timeout: time.Second,
+			Proxy: "direct", Kinds: kinds,
+		}
+	}
+
+	alerters := map[string]config.AlerterConfig{
+		"named":     mattermost("/named"),
+		"unnamed":   mattermost("/unnamed"),
+		"no_report": mattermost("/no-report", domain.KindFailure),
+	}
+	reports := []config.ReportConfig{
+		{Name: "daily", Alerters: []string{"named", "no_report"}},
+		{Name: "weekly"},
+	}
+
+	alt, err := provideAlerter(alerters, reports, metrics.Nop{})
+	if err != nil {
+		t.Fatalf("provideAlerter: %v", err)
+	}
+
+	for _, name := range []string{"daily", "weekly"} {
+		if err := alt.SendReport(t.Context(), domain.Report{Name: name, Timestamp: time.Now(), Since: time.Now()}); err != nil {
+			t.Fatalf("SendReport(%s): %v", name, err)
+		}
+	}
+
+	want := map[string]int64{"/named": 2, "/unnamed": 1, "/no-report": 0}
+	for path, n := range want {
+		var got int64
+		if count, ok := hits.Load(path); ok {
+			got = count.(*atomic.Int64).Load()
+		}
+
+		if got != n {
+			t.Errorf("%s received %d reports, want %d", path, got, n)
+		}
+	}
 }

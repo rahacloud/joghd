@@ -13,6 +13,7 @@ import (
 	"github.com/rahacloud/joghd/internal/config"
 	"github.com/rahacloud/joghd/internal/domain"
 	"github.com/rahacloud/joghd/internal/metrics"
+	"github.com/rahacloud/joghd/internal/report"
 )
 
 // stubChecker reports a fixed outcome and counts the checks it performed.
@@ -96,6 +97,8 @@ func (r *recordingAlerter) Send(ctx context.Context, alert domain.Alert) error {
 	return r.err
 }
 
+func (r *recordingAlerter) SendReport(context.Context, domain.Report) error { return nil }
+
 func (r *recordingAlerter) Name() string { return "recording" }
 
 func (r *recordingAlerter) types() []domain.AlertType {
@@ -116,7 +119,10 @@ func testTarget() domain.Target {
 }
 
 func newScheduler(chk *stubChecker, alt *recordingAlerter, reminderMultiplier int) *Scheduler {
-	return New(chk, alt, metrics.Nop{}, []domain.Target{testTarget()}, config.AppConfig{ReminderMultiplier: reminderMultiplier})
+	targets := []domain.Target{testTarget()}
+
+	return New(chk, alt, metrics.Nop{}, report.NewStore(targets, nil, time.Now), targets,
+		config.AppConfig{ReminderMultiplier: reminderMultiplier})
 }
 
 func TestCheckAndAlertTransitions(t *testing.T) {
@@ -280,7 +286,8 @@ func TestTargetsSharingAURLDoNotInterfere(t *testing.T) {
 	second.Name = "api-204"
 	second.ExpectedStatus = 204
 
-	s := New(chk, alt, metrics.Nop{}, []domain.Target{first, second}, config.AppConfig{})
+	targets := []domain.Target{first, second}
+	s := New(chk, alt, metrics.Nop{}, report.NewStore(targets, nil, time.Now), targets, config.AppConfig{})
 
 	stateA := targetState{status: domain.StatusUnknown}
 	stateB := targetState{status: domain.StatusUnknown}
@@ -401,7 +408,8 @@ func TestAlive(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s := New(tc.checker, &recordingAlerter{}, metrics.Nop{}, []domain.Target{testTarget()}, config.AppConfig{})
+				s := New(tc.checker, &recordingAlerter{}, metrics.Nop{},
+					report.NewStore([]domain.Target{testTarget()}, nil, time.Now), []domain.Target{testTarget()}, config.AppConfig{})
 				if err := s.Alive(); err != nil {
 					t.Fatalf("Alive before Start = %v, want nil", err)
 				}
@@ -430,5 +438,24 @@ func TestAlive(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Every check reaches the report store, so a report sees the same state the
+// alerts are based on.
+func TestChecksAreRecordedForReports(t *testing.T) {
+	chk := &stubChecker{success: false}
+	targets := []domain.Target{testTarget()}
+	store := report.NewStore(targets, []string{"daily"}, time.Now)
+	s := New(chk, &recordingAlerter{}, metrics.Nop{}, store, targets, config.AppConfig{})
+
+	state := targetState{}
+	s.checkAndAlert(t.Context(), testTarget(), &state)
+	chk.setSuccess(true)
+	s.checkAndAlert(t.Context(), testTarget(), &state)
+
+	got := store.Snapshot("daily").Targets[0]
+	if got.Checks != 2 || got.Failures != 1 || got.Status != domain.StatusHealthy {
+		t.Errorf("recorded %d checks, %d failures, status %v; want 2, 1, healthy", got.Checks, got.Failures, got.Status)
 	}
 }

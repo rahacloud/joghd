@@ -9,7 +9,7 @@ import (
 	"github.com/rahacloud/joghd/internal/domain"
 )
 
-// CompositeAlerter fans out alerts to multiple alerters.
+// CompositeAlerter fans out alerts and reports to multiple alerters.
 type CompositeAlerter struct {
 	alerters []Alerter
 }
@@ -34,6 +34,19 @@ func (c *CompositeAlerter) Send(ctx context.Context, alert domain.Alert) error {
 	}
 
 	return nil
+}
+
+// SendReport sends a report to all configured alerters and aggregates errors.
+func (c *CompositeAlerter) SendReport(ctx context.Context, report domain.Report) error {
+	var errs []error
+
+	for _, alerter := range c.alerters {
+		if err := alerter.SendReport(ctx, report); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", alerter.Name(), err))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // Name returns the composite alerter name.

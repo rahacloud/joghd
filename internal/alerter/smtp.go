@@ -92,7 +92,7 @@ type SMTPConfig struct {
 	tlsConfig *tls.Config
 }
 
-// SMTPAlerter sends alerts as plain-text email through an SMTP server.
+// SMTPAlerter sends alerts and reports as plain-text email through an SMTP server.
 type SMTPAlerter struct {
 	client *mail.Client
 	name   string
@@ -183,6 +183,16 @@ func implicitTLSDialer(dialer proxy.ContextDialer, config *tls.Config) mail.Dial
 
 // Send sends an alert as one email to every recipient.
 func (s *SMTPAlerter) Send(ctx context.Context, alert domain.Alert) error {
+	return s.sendMail(ctx, formatSMTPSubject(alert), formatSMTPBody(alert), alert.Timestamp)
+}
+
+// SendReport sends a report as one email to every recipient.
+func (s *SMTPAlerter) SendReport(ctx context.Context, report domain.Report) error {
+	return s.sendMail(ctx, buildReportView(report).Title, formatSMTPReport(report), report.Timestamp)
+}
+
+// sendMail sends one plain-text email to every recipient.
+func (s *SMTPAlerter) sendMail(ctx context.Context, subject, body string, date time.Time) error {
 	msg := mail.NewMsg()
 
 	if err := msg.From(s.from); err != nil {
@@ -192,10 +202,10 @@ func (s *SMTPAlerter) Send(ctx context.Context, alert domain.Alert) error {
 		return fmt.Errorf("setting smtp recipients: %w", err)
 	}
 
-	msg.Subject(formatSMTPSubject(alert))
-	msg.SetDateWithValue(alert.Timestamp)
+	msg.Subject(subject)
+	msg.SetDateWithValue(date)
 	msg.SetMessageID()
-	msg.SetBodyString(mail.TypeTextPlain, formatSMTPBody(alert))
+	msg.SetBodyString(mail.TypeTextPlain, body)
 
 	if err := s.client.DialAndSendWithContext(ctx, msg); err != nil {
 		return fmt.Errorf("sending smtp mail: %w", err)
@@ -254,6 +264,35 @@ func formatSMTPBody(alert domain.Alert) string {
 	}
 
 	fmt.Fprintf(&b, "\n%s • %s\n", alert.Timestamp.Format("2006-01-02 15:04:05 MST"), alert.ID)
+
+	return b.String()
+}
+
+// formatSMTPReport renders a report as plain text.
+func formatSMTPReport(report domain.Report) string {
+	view := buildReportView(report)
+
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "%s\n\n%s\n%s\n", view.Title, view.Alive, view.Period)
+
+	if len(view.Summary) > 0 {
+		b.WriteString("\n")
+
+		for _, f := range view.Summary {
+			fmt.Fprintf(&b, "%-15s %s\n", f.Label+":", f.Value)
+		}
+	}
+
+	if len(view.Lines) > 0 {
+		b.WriteString("\n")
+
+		for _, l := range view.Lines {
+			fmt.Fprintf(&b, "%s %s — %s\n", l.Icon, l.Name, l.Detail)
+		}
+	}
+
+	fmt.Fprintf(&b, "\n%s\n", view.Footer)
 
 	return b.String()
 }

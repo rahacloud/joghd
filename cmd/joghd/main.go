@@ -4,9 +4,9 @@
 // backoff before believing a failure, and pushes alerts to Telegram,
 // Mattermost and email (SMTP) when a target goes down, is still down, or
 // recovers. It runs either as a one-shot check that exits with a non-zero
-// status (suitable for cron or a CI job) or as a long-lived monitor. An
-// optional heartbeat calls an external dead man's switch, so a monitor that
-// stopped does not go unnoticed.
+// status (suitable for cron or a CI job) or as a long-lived monitor, which can
+// also send scheduled status reports. An optional heartbeat calls an external
+// dead man's switch, so a monitor that stopped does not go unnoticed.
 //
 // Usage:
 //
@@ -39,6 +39,7 @@ import (
 	"github.com/rahacloud/joghd/internal/logger"
 	"github.com/rahacloud/joghd/internal/metrics"
 	"github.com/rahacloud/joghd/internal/proxy"
+	"github.com/rahacloud/joghd/internal/report"
 	"github.com/rahacloud/joghd/internal/scheduler"
 )
 
@@ -129,6 +130,14 @@ func main() {
 
 		fx.Module("heartbeat",
 			fx.Provide(provideHeartbeat),
+		),
+
+		fx.Module("report",
+			fx.Provide(
+				provideReportStore,
+				provideReportRunner,
+			),
+			fx.Invoke(registerReports),
 		),
 
 		fx.Provide(provideLogger),
@@ -251,7 +260,7 @@ func provideRecorder(lc fx.Lifecycle, metricsCfg config.MetricsConfig) metrics.R
 	return m
 }
 
-func provideAlerter(alerters map[string]config.AlerterConfig, rec metrics.Recorder) (alerter.Alerter, error) {
+func provideAlerter(alerters map[string]config.AlerterConfig, reports []config.ReportConfig, rec metrics.Recorder) (alerter.Alerter, error) {
 	composite := alerter.NewCompositeAlerter()
 
 	enabled := 0
@@ -291,7 +300,10 @@ func provideAlerter(alerters map[string]config.AlerterConfig, rec metrics.Record
 		}
 
 		rec.RegisterAlerter(name)
-		composite.Add(alerter.NewCompanyFilter(alerter.NewInstrumented(inner, rec), a.Companies))
+		// Instrumented goes innermost, so what the filters drop is not counted.
+		instrumented := alerter.NewInstrumented(inner, rec)
+		routed := alerter.NewReportFilter(instrumented, config.ReportsFor(name, reports))
+		composite.Add(alerter.NewCompanyFilter(alerter.NewKindFilter(routed, a.Kinds), a.Companies))
 		enabled++
 
 		route := proxy.Label(a.Proxy)
@@ -300,7 +312,7 @@ func provideAlerter(alerters map[string]config.AlerterConfig, rec metrics.Record
 			route = proxy.Direct
 		}
 
-		slog.Info("Alerter enabled", "name", name, "type", a.Type, "companies", a.Companies, "proxy", route)
+		slog.Info("Alerter enabled", "name", name, "type", a.Type, "companies", a.Companies, "kinds", a.Kinds, "proxy", route)
 	}
 
 	if enabled == 0 {
@@ -341,6 +353,39 @@ func provideHeartbeat(
 
 // registerRunner starts the run of app.mode. hb is nil when the heartbeat is
 // disabled.
+// provideReportStore creates the store the target loops record into, with a
+// period for each configured report.
+func provideReportStore(targets []domain.Target, reports []config.ReportConfig) *report.Store {
+	names := make([]string, len(reports))
+	for i, r := range reports {
+		names[i] = r.Name
+	}
+
+	return report.NewStore(targets, names, time.Now)
+}
+
+func provideReportRunner(reports []config.ReportConfig, store *report.Store, alt alerter.Alerter) (*report.Runner, error) {
+	return report.NewRunner(reports, store, alt, time.Now)
+}
+
+// registerReports runs the scheduled reports for the life of the application.
+// Reports are about a monitor that keeps running, so a oneshot run skips them.
+func registerReports(lc fx.Lifecycle, appCfg config.AppConfig, runner *report.Runner) {
+	if runner.Len() == 0 {
+		return
+	}
+
+	if appCfg.Mode != config.ModeContinuous {
+		slog.Warn("Reports only run in continuous mode; skipping them", "mode", appCfg.Mode, "reports", runner.Len())
+
+		return
+	}
+
+	slog.Info("Scheduled reports enabled", "reports", runner.Len())
+
+	appendCancellableHook(lc, runner.Run)
+}
+
 func registerRunner(
 	lc fx.Lifecycle,
 	shutdowner fx.Shutdowner,

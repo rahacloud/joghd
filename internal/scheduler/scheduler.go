@@ -2,7 +2,8 @@
 // which state changes are worth alerting about.
 //
 // Each target gets its own goroutine and its own state, so targets never
-// interfere with one another. Alerts fire on the transition into failure, on
+// interfere with one another; the only shared state is the report store, which
+// each loop updates after every check. Alerts fire on the transition into failure, on
 // recovery, and on a reminder cadence derived from the target's interval;
 // a steady-state failure is logged rather than re-alerted. Sleeps between
 // checks carry a small random jitter so targets sharing an interval do not
@@ -25,6 +26,7 @@ import (
 	"github.com/rahacloud/joghd/internal/config"
 	"github.com/rahacloud/joghd/internal/domain"
 	"github.com/rahacloud/joghd/internal/metrics"
+	"github.com/rahacloud/joghd/internal/report"
 )
 
 // tickJitterFraction is the largest share of a target's interval that may be
@@ -58,6 +60,7 @@ type Scheduler struct {
 	checker            checker.Checker
 	alerter            alerter.Alerter
 	recorder           metrics.Recorder
+	store              *report.Store
 	targets            []domain.Target
 	reminderMultiplier int
 
@@ -67,8 +70,16 @@ type Scheduler struct {
 	progress []atomic.Int64
 }
 
-// New creates a new scheduler.
-func New(chk checker.Checker, alt alerter.Alerter, rec metrics.Recorder, targets []domain.Target, appCfg config.AppConfig) *Scheduler {
+// New creates a new scheduler. Every check is recorded into store for the
+// scheduled reports.
+func New(
+	chk checker.Checker,
+	alt alerter.Alerter,
+	rec metrics.Recorder,
+	store *report.Store,
+	targets []domain.Target,
+	appCfg config.AppConfig,
+) *Scheduler {
 	for _, t := range targets {
 		rec.RegisterTarget(t)
 	}
@@ -77,6 +88,7 @@ func New(chk checker.Checker, alt alerter.Alerter, rec metrics.Recorder, targets
 		checker:            chk,
 		alerter:            alt,
 		recorder:           rec,
+		store:              store,
 		targets:            targets,
 		reminderMultiplier: appCfg.ReminderMultiplier,
 		progress:           make([]atomic.Int64, len(targets)),
@@ -179,6 +191,7 @@ func (t *targetState) nextDelay(interval time.Duration) time.Duration {
 func (s *Scheduler) checkAndAlert(ctx context.Context, target domain.Target, state *targetState) {
 	result := s.checker.Check(ctx, target)
 	s.recorder.ObserveCheck(result)
+	s.store.Record(result)
 
 	currentStatus := domain.StatusUnhealthy
 	if result.Success {

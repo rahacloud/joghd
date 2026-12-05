@@ -13,15 +13,24 @@ import (
 	"github.com/rahacloud/joghd/internal/domain"
 )
 
-// stubAlerter records the alerts it receives and can fail on demand.
+// stubAlerter records the alerts and reports it receives and can fail on
+// demand.
 type stubAlerter struct {
 	name     string
 	err      error
 	received atomic.Int64
+	reports  []domain.Report
 }
 
 func (s *stubAlerter) Send(_ context.Context, _ domain.Alert) error {
 	s.received.Add(1)
+
+	return s.err
+}
+
+func (s *stubAlerter) SendReport(_ context.Context, report domain.Report) error {
+	s.received.Add(1)
+	s.reports = append(s.reports, report)
 
 	return s.err
 }

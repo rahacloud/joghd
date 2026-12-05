@@ -3,6 +3,7 @@ package alerter
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ type telegramResponse struct {
 	ErrorCode   int    `json:"error_code"`
 }
 
-// TelegramAlerter sends alerts via Telegram Bot API.
+// TelegramAlerter sends alerts and reports via Telegram Bot API.
 type TelegramAlerter struct {
 	client *resty.Client
 	name   string
@@ -61,13 +62,23 @@ func NewTelegramAlerter(name, botToken, chatID string, timeout time.Duration, op
 
 // Send sends an alert via Telegram.
 func (t *TelegramAlerter) Send(ctx context.Context, alert domain.Alert) error {
+	return t.sendMessage(ctx, formatTelegramMessage(alert))
+}
+
+// SendReport sends a report via Telegram.
+func (t *TelegramAlerter) SendReport(ctx context.Context, report domain.Report) error {
+	return t.sendMessage(ctx, formatTelegramReport(report))
+}
+
+// sendMessage posts one HTML-formatted message to the chat.
+func (t *TelegramAlerter) sendMessage(ctx context.Context, text string) error {
 	var result telegramResponse
 
 	resp, err := t.client.R().
 		SetContext(ctx).
 		SetBody(sendMessageRequest{
 			ChatID:    t.chatID,
-			Text:      formatTelegramMessage(alert),
+			Text:      text,
 			ParseMode: "HTML",
 		}).
 		SetResult(&result).
@@ -171,4 +182,42 @@ func formatTelegramMessage(alert domain.Alert) string {
 	}
 
 	return msg
+}
+
+// formatTelegramReport renders a report in Telegram's HTML. Names come from the
+// configuration and are escaped, so a target called "a<b" cannot break the
+// markup and make the Bot API refuse the message.
+func formatTelegramReport(report domain.Report) string {
+	view := buildReportView(report)
+
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "<b>%s</b>\n%s\n<i>%s</i>", html.EscapeString(view.Title), html.EscapeString(view.Alive),
+		html.EscapeString(view.Period))
+
+	if len(view.Summary) > 0 {
+		b.WriteString("\n\n<blockquote>")
+
+		for i, f := range view.Summary {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+
+			fmt.Fprintf(&b, "<b>%s:</b> %s", f.Label, html.EscapeString(f.Value))
+		}
+
+		b.WriteString("</blockquote>")
+	}
+
+	if len(view.Lines) > 0 {
+		b.WriteString("\n")
+
+		for _, l := range view.Lines {
+			fmt.Fprintf(&b, "\n%s <b>%s</b> — %s", l.Icon, html.EscapeString(l.Name), html.EscapeString(l.Detail))
+		}
+	}
+
+	fmt.Fprintf(&b, "\n\n🆔 <code>%s</code>", html.EscapeString(view.Footer))
+
+	return b.String()
 }

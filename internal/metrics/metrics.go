@@ -1,16 +1,15 @@
 // Package metrics exposes joghd's view of its targets as Prometheus metrics.
 //
 // [Metrics] keeps one series per target for its latest check (up, latency,
-// status code, certificate expiry) plus counters for checks, alert deliveries
-// and heartbeats, on a registry of its own so nothing but joghd's metrics and the
-// Go runtime's ends up on /metrics. [Nop] is the [Recorder] used when no
-// metrics endpoint is configured.
+// status code, certificate expiry) plus counters for checks, for alert and
+// report deliveries and for heartbeats, on a registry of its own so nothing
+// but joghd's metrics and the Go runtime's ends up on /metrics. [Nop] is the
+// [Recorder] used when no metrics endpoint is configured.
 package metrics
 
 import (
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -44,9 +43,10 @@ type Recorder interface {
 	// ObserveCheck records the outcome of one (retried) check.
 	ObserveCheck(result domain.CheckResult)
 
-	// ObserveAlert records one delivery attempt of alert by the named
-	// alerter; err is nil when it was delivered.
-	ObserveAlert(alerter string, alert domain.Alert, err error)
+	// ObserveAlert records one delivery attempt of a notification of kind by
+	// the named alerter, an alert or a report; err is nil when it was
+	// delivered.
+	ObserveAlert(alerter string, kind domain.Kind, err error)
 
 	// ObserveHeartbeat records one heartbeat call; err is nil when the
 	// external service accepted it.
@@ -56,11 +56,11 @@ type Recorder interface {
 // Nop is a Recorder that records nothing.
 type Nop struct{}
 
-func (Nop) RegisterTarget(domain.Target)             {}
-func (Nop) RegisterAlerter(string)                   {}
-func (Nop) ObserveCheck(domain.CheckResult)          {}
-func (Nop) ObserveAlert(string, domain.Alert, error) {}
-func (Nop) ObserveHeartbeat(error)                   {}
+func (Nop) RegisterTarget(domain.Target)            {}
+func (Nop) RegisterAlerter(string)                  {}
+func (Nop) ObserveCheck(domain.CheckResult)         {}
+func (Nop) ObserveAlert(string, domain.Kind, error) {}
+func (Nop) ObserveHeartbeat(error)                  {}
 
 // Metrics is the Prometheus-backed Recorder.
 type Metrics struct {
@@ -145,9 +145,9 @@ func (m *Metrics) RegisterTarget(target domain.Target) {
 }
 
 func (m *Metrics) RegisterAlerter(name string) {
-	for _, t := range []domain.AlertType{domain.AlertTypeFailure, domain.AlertTypeReminder, domain.AlertTypeRecovery} {
-		m.alerts.WithLabelValues(name, kindOf(t))
-		m.alertFailures.WithLabelValues(name, kindOf(t))
+	for _, kind := range domain.Kinds() {
+		m.alerts.WithLabelValues(name, string(kind))
+		m.alertFailures.WithLabelValues(name, string(kind))
 	}
 }
 
@@ -173,14 +173,14 @@ func (m *Metrics) ObserveCheck(result domain.CheckResult) {
 	}
 }
 
-func (m *Metrics) ObserveAlert(alerter string, alert domain.Alert, err error) {
+func (m *Metrics) ObserveAlert(alerter string, kind domain.Kind, err error) {
 	if err != nil {
-		m.alertFailures.WithLabelValues(alerter, kindOf(alert.Type)).Inc()
+		m.alertFailures.WithLabelValues(alerter, string(kind)).Inc()
 
 		return
 	}
 
-	m.alerts.WithLabelValues(alerter, kindOf(alert.Type)).Inc()
+	m.alerts.WithLabelValues(alerter, string(kind)).Inc()
 }
 
 func (m *Metrics) ObserveHeartbeat(err error) {
@@ -191,11 +191,6 @@ func (m *Metrics) ObserveHeartbeat(err error) {
 	}
 
 	m.heartbeats.Inc()
-}
-
-// kindOf is the alert type as a label value: failure, reminder or recovery.
-func kindOf(t domain.AlertType) string {
-	return strings.ToLower(t.String())
 }
 
 func labelsFor(target domain.Target) []string {

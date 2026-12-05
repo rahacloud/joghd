@@ -17,6 +17,10 @@ import (
 	"strings"
 	"time"
 
+	// Report time zones are IANA names. Embedding the database lets them
+	// load on a host without one, such as Windows or a scratch container.
+	_ "time/tzdata"
+
 	"github.com/knadh/koanf/parsers/toml"
 	"github.com/knadh/koanf/providers/env/v2"
 	"github.com/knadh/koanf/providers/file"
@@ -26,6 +30,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/rahacloud/joghd/internal/alerter"
+	"github.com/rahacloud/joghd/internal/cron"
 	"github.com/rahacloud/joghd/internal/domain"
 	"github.com/rahacloud/joghd/internal/logger"
 	"github.com/rahacloud/joghd/internal/proxy"
@@ -60,6 +65,8 @@ const (
 	// DefaultSMTPAuth lets the SMTP client pick the strongest mechanism the
 	// server offers.
 	DefaultSMTPAuth = "auto"
+
+	DefaultReportInclude = domain.ReportIncludeSummary
 )
 
 // AlertFanoutTimeout bounds how long a single alert fan-out may take. It is a
@@ -87,6 +94,7 @@ type Config struct {
 	Heartbeat HeartbeatConfig          `koanf:"heartbeat"`
 	Alerters  map[string]AlerterConfig `koanf:"alerters"`
 	Targets   []domain.Target          `koanf:"targets"`
+	Reports   []ReportConfig           `koanf:"reports"`
 }
 
 // Sections exposes the loaded configuration sections as individual fx
@@ -103,6 +111,7 @@ type Sections struct {
 	Heartbeat HeartbeatConfig
 	Alerters  map[string]AlerterConfig
 	Targets   []domain.Target
+	Reports   []ReportConfig
 }
 
 // AlerterType identifies the concrete alerter implementation to build.
@@ -209,6 +218,10 @@ type AlerterConfig struct {
 	Companies []string      `koanf:"companies"`
 	Timeout   time.Duration `koanf:"timeout"`
 
+	// Kinds lists the kinds of notification the alerter receives: failure,
+	// reminder, recovery and report. Empty receives every kind.
+	Kinds []domain.Kind `koanf:"kinds"`
+
 	// Proxy routes this alerter's requests through a proxy, with the same
 	// values as http.proxy. Empty inherits http.proxy.
 	Proxy string `koanf:"proxy"`
@@ -237,6 +250,53 @@ type AlerterConfig struct {
 	Password string   `koanf:"password"`
 	From     string   `koanf:"from"`
 	To       []string `koanf:"to"`
+}
+
+// ReportConfig holds one scheduled report, a [[reports]] entry.
+type ReportConfig struct {
+	Name string `koanf:"name"`
+
+	// Schedule is a five-field cron expression, evaluated in TimeZone.
+	Schedule string `koanf:"schedule"`
+
+	// TimeZone is an IANA zone name such as "Europe/Madrid". Empty is the
+	// host's local zone.
+	TimeZone string `koanf:"time_zone"`
+
+	Include domain.ReportInclude `koanf:"include"`
+
+	// Alerters names the alerters that receive the report. Empty is every
+	// enabled alerter.
+	Alerters []string `koanf:"alerters"`
+}
+
+// Location returns the zone the report's schedule is evaluated in.
+func (r ReportConfig) Location() (*time.Location, error) {
+	// time.LoadLocation reads "" as UTC, not as the local zone.
+	if r.TimeZone == "" {
+		return time.Local, nil
+	}
+
+	loc, err := time.LoadLocation(r.TimeZone)
+	if err != nil {
+		return nil, fmt.Errorf("unknown time zone %q: %w", r.TimeZone, err)
+	}
+
+	return loc, nil
+}
+
+// ReportsFor returns the names of the reports the named alerter receives:
+// those that list it, and those that list no alerter at all.
+func ReportsFor(alerter string, reports []ReportConfig) []string {
+	var names []string
+
+	for _, r := range reports {
+		if len(r.Alerters) == 0 || slices.Contains(r.Alerters, alerter) {
+			names = append(names, r.Name)
+		}
+	}
+
+	return names
 }
 
 // Load loads configuration from file and environment variables.
@@ -361,6 +421,11 @@ func decodeSections(l *loader) (*Config, error) {
 		return nil, err
 	}
 
+	reports, err := l.Section[[]ReportConfig]("reports")
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		App:       app,
 		Log:       logCfg,
@@ -370,6 +435,7 @@ func decodeSections(l *loader) (*Config, error) {
 		Heartbeat: heartbeat,
 		Alerters:  alerters,
 		Targets:   targets,
+		Reports:   reports,
 	}, nil
 }
 
@@ -416,6 +482,7 @@ func ProvideConfig(params CLIParams) (Sections, error) {
 		Heartbeat: cfg.Heartbeat,
 		Alerters:  cfg.Alerters,
 		Targets:   cfg.Targets,
+		Reports:   cfg.Reports,
 	}, nil
 }
 
@@ -468,6 +535,12 @@ func applyDefaults(cfg *Config) {
 			applySMTPDefaults(&a)
 		}
 		cfg.Alerters[name] = a
+	}
+
+	for i := range cfg.Reports {
+		if cfg.Reports[i].Include == "" {
+			cfg.Reports[i].Include = DefaultReportInclude
+		}
 	}
 
 	for i := range cfg.Targets {
@@ -546,6 +619,10 @@ func validate(cfg *Config) error {
 	}
 
 	if err := validateAlerters(cfg.Alerters); err != nil {
+		return err
+	}
+
+	if err := validateReports(cfg.Reports, cfg.Alerters); err != nil {
 		return err
 	}
 
@@ -682,6 +759,58 @@ func validateAlerters(alerters map[string]AlerterConfig) error {
 
 		if err := proxy.Validate(a.Proxy); err != nil {
 			return fmt.Errorf("alerters.%s.proxy: %w", name, err)
+		}
+
+		for _, kind := range a.Kinds {
+			if !slices.Contains(domain.Kinds(), kind) {
+				return fmt.Errorf("alerters.%s.kinds: unknown kind %q (must be failure, reminder, recovery or report)", name, kind)
+			}
+		}
+	}
+
+	return nil
+}
+
+func validateReports(reports []ReportConfig, alerters map[string]AlerterConfig) error {
+	seen := make(map[string]int, len(reports))
+
+	for i, r := range reports {
+		if r.Name == "" {
+			return fmt.Errorf("reports[%d]: name is required", i)
+		}
+		if j, ok := seen[r.Name]; ok {
+			return fmt.Errorf("reports[%d]: duplicate name %q (already used by reports[%d])", i, r.Name, j)
+		}
+		seen[r.Name] = i
+
+		loc, err := r.Location()
+		if err != nil {
+			return fmt.Errorf("reports[%d] (%s): time_zone: %w", i, r.Name, err)
+		}
+
+		if r.Schedule == "" {
+			return fmt.Errorf("reports[%d] (%s): schedule is required", i, r.Name)
+		}
+		schedule, err := cron.Parse(r.Schedule)
+		if err != nil {
+			return fmt.Errorf("reports[%d] (%s): schedule: %w", i, r.Name, err)
+		}
+		// A date such as February 30 parses but never comes.
+		if _, ok := schedule.Next(time.Now(), loc); !ok {
+			return fmt.Errorf("reports[%d] (%s): schedule %q never matches", i, r.Name, r.Schedule)
+		}
+
+		switch r.Include {
+		case domain.ReportIncludeNone, domain.ReportIncludeSummary, domain.ReportIncludeFull:
+		default:
+			return fmt.Errorf("reports[%d] (%s): include %q must be %q, %q or %q", i, r.Name, r.Include,
+				domain.ReportIncludeNone, domain.ReportIncludeSummary, domain.ReportIncludeFull)
+		}
+
+		for _, name := range r.Alerters {
+			if _, ok := alerters[name]; !ok {
+				return fmt.Errorf("reports[%d] (%s): alerters: no alerter is named %q", i, r.Name, name)
+			}
 		}
 	}
 

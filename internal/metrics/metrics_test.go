@@ -61,10 +61,10 @@ func TestObserveAlertCountsByOutcome(t *testing.T) {
 	m := New("1.5.0", "abc")
 	m.RegisterAlerter("rahacloud")
 
-	alert := domain.NewFailureAlert(domain.CheckResult{Target: httpsTarget()})
-	m.ObserveAlert("rahacloud", alert, nil)
-	m.ObserveAlert("rahacloud", alert, errors.New("telegram is down"))
-	m.ObserveAlert("rahacloud", alert, errors.New("telegram is down"))
+	kind := domain.NewFailureAlert(domain.CheckResult{Target: httpsTarget()}).Type.Kind()
+	m.ObserveAlert("rahacloud", kind, nil)
+	m.ObserveAlert("rahacloud", kind, errors.New("telegram is down"))
+	m.ObserveAlert("rahacloud", kind, errors.New("telegram is down"))
 
 	if got := testutil.ToFloat64(m.alerts.WithLabelValues("rahacloud", "failure")); got != 1 {
 		t.Errorf("sent = %v, want 1", got)
@@ -89,6 +89,25 @@ func TestObserveHeartbeatCountsByOutcome(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(m.heartbeatFailures); got != 1 {
 		t.Errorf("heartbeat failures = %v, want 1", got)
+	}
+}
+
+func TestReportsAreCountedAsTheirOwnKind(t *testing.T) {
+	m := New("1.5.0", "abc")
+	m.RegisterAlerter("oncall_email")
+
+	// Registered at zero before any report goes out.
+	if got := testutil.CollectAndCount(m.alerts, "joghd_alerts_sent_total"); got != len(domain.Kinds()) {
+		t.Errorf("registered %d alerts_sent series, want one per kind (%d)", got, len(domain.Kinds()))
+	}
+
+	m.ObserveAlert("oncall_email", domain.KindReport, nil)
+
+	if got := testutil.ToFloat64(m.alerts.WithLabelValues("oncall_email", "report")); got != 1 {
+		t.Errorf("reports sent = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.alertFailures.WithLabelValues("oncall_email", "report")); got != 0 {
+		t.Errorf("report failures = %v, want a registered 0", got)
 	}
 }
 

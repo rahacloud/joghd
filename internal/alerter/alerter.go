@@ -1,8 +1,11 @@
-// Package alerter delivers health-check alerts to notification channels.
+// Package alerter delivers health-check alerts and scheduled reports to
+// notification channels.
 //
-// Every channel implements [Alerter]. [CompositeAlerter] fans one alert out to
-// several of them and joins their failures, [CompanyFilter] restricts a
-// channel to the targets of particular companies, and [TelegramAlerter],
+// Every channel implements [Alerter]. [CompositeAlerter] fans one alert or
+// report out to several of them and joins their failures, [CompanyFilter]
+// restricts a channel to the targets of particular companies, [KindFilter] to
+// particular kinds of notification, [ReportFilter] to particular reports, and
+// [TelegramAlerter],
 // [MattermostAlerter] and [SMTPAlerter] are the shipped implementations.
 // Webhook payloads are encoded with encoding/json/v2 (see json.go).
 package alerter
@@ -17,10 +20,13 @@ import (
 	"github.com/rahacloud/joghd/internal/proxy"
 )
 
-// Alerter defines the interface for sending alerts.
+// Alerter defines the interface for sending alerts and reports.
 type Alerter interface {
 	// Send sends an alert notification.
 	Send(ctx context.Context, alert domain.Alert) error
+
+	// SendReport sends a scheduled report.
+	SendReport(ctx context.Context, report domain.Report) error
 
 	// Name returns the alerter implementation name for logging.
 	Name() string

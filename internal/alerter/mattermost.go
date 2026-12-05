@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"resty.dev/v3"
@@ -15,6 +16,7 @@ const (
 	mattermostColorFailure  = "#D24B4E"
 	mattermostColorRecovery = "#3DB887"
 	mattermostColorReminder = "#F2B622"
+	mattermostColorReport   = "#1C58D9"
 )
 
 type mattermostField struct {
@@ -40,7 +42,7 @@ type mattermostPayload struct {
 	Attachments []mattermostAttachment `json:"attachments"`
 }
 
-// MattermostAlerter sends alerts via a Mattermost incoming webhook.
+// MattermostAlerter sends alerts and reports via a Mattermost incoming webhook.
 type MattermostAlerter struct {
 	client     *resty.Client
 	name       string
@@ -68,11 +70,21 @@ func NewMattermostAlerter(name, webhookURL, channel, username, iconURL string, t
 
 // Send sends an alert via Mattermost.
 func (m *MattermostAlerter) Send(ctx context.Context, alert domain.Alert) error {
+	return m.post(ctx, buildMattermostAttachment(alert))
+}
+
+// SendReport sends a report via Mattermost.
+func (m *MattermostAlerter) SendReport(ctx context.Context, report domain.Report) error {
+	return m.post(ctx, buildMattermostReport(report))
+}
+
+// post sends one attachment to the webhook.
+func (m *MattermostAlerter) post(ctx context.Context, attachment mattermostAttachment) error {
 	payload := mattermostPayload{
 		Channel:     m.channel,
 		Username:    m.username,
 		IconURL:     m.iconURL,
-		Attachments: []mattermostAttachment{buildMattermostAttachment(alert)},
+		Attachments: []mattermostAttachment{attachment},
 	}
 
 	resp, err := m.client.R().
@@ -154,5 +166,37 @@ func buildMattermostAttachment(alert domain.Alert) mattermostAttachment {
 		Text:     text,
 		Fields:   fields,
 		Footer:   fmt.Sprintf("%s • %s", alert.Timestamp.Format("2006-01-02 15:04:05 MST"), alert.ID),
+	}
+}
+
+// buildMattermostReport renders a report as an attachment whose text is
+// Markdown and whose fields carry the summary.
+func buildMattermostReport(report domain.Report) mattermostAttachment {
+	view := buildReportView(report)
+
+	var text strings.Builder
+
+	fmt.Fprintf(&text, "%s\n_%s_", view.Alive, view.Period)
+
+	if len(view.Lines) > 0 {
+		text.WriteString("\n")
+
+		for _, l := range view.Lines {
+			fmt.Fprintf(&text, "\n- %s **%s** — %s", l.Icon, l.Name, l.Detail)
+		}
+	}
+
+	fields := make([]mattermostField, 0, len(view.Summary))
+	for _, f := range view.Summary {
+		fields = append(fields, mattermostField{Title: f.Label, Value: f.Value, Short: true})
+	}
+
+	return mattermostAttachment{
+		Fallback: view.Title,
+		Color:    mattermostColorReport,
+		Title:    view.Title,
+		Text:     text.String(),
+		Fields:   fields,
+		Footer:   view.Footer,
 	}
 }

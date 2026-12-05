@@ -27,6 +27,18 @@ func (t AlertType) String() string {
 	}
 }
 
+// Kind returns the kind of notification the alert type is.
+func (t AlertType) Kind() Kind {
+	switch t {
+	case AlertTypeRecovery:
+		return KindRecovery
+	case AlertTypeReminder:
+		return KindReminder
+	default:
+		return KindFailure
+	}
+}
+
 // Severity level for alerts.
 type Severity int
 
