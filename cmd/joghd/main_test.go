@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,12 +83,27 @@ func (s *stubAlerter) count() int {
 // stubShutdowner records the shutdown request issued by oneshot mode.
 type stubShutdowner struct {
 	called atomic.Bool
+
+	mu   sync.Mutex
+	opts []fx.ShutdownOption
 }
 
-func (s *stubShutdowner) Shutdown(...fx.ShutdownOption) error {
+func (s *stubShutdowner) Shutdown(opts ...fx.ShutdownOption) error {
+	s.mu.Lock()
+	s.opts = opts
+	s.mu.Unlock()
+
 	s.called.Store(true)
 
 	return nil
+}
+
+// requested reports whether the shutdown asked for exit code code.
+func (s *stubShutdowner) requested(code int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Contains(s.opts, fx.ExitCode(code))
 }
 
 func testTargets() []domain.Target {

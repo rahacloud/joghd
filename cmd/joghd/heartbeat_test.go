@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +17,10 @@ import (
 )
 
 // pingServer is a fake dead man's switch that records the paths it was
-// called on.
+// called on and answers with status, or 200 when status is zero.
 type pingServer struct {
+	status int
+
 	mu    sync.Mutex
 	paths []string
 }
@@ -27,7 +30,12 @@ func (p *pingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 
 	p.paths = append(p.paths, r.URL.Path)
-	w.WriteHeader(http.StatusOK)
+
+	status := p.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
 }
 
 func (p *pingServer) seen() []string {
@@ -61,28 +69,39 @@ func TestProvideHeartbeatDisabledWithoutURL(t *testing.T) {
 }
 
 // A oneshot run calls the heartbeat once at its end, on the "/fail" path when
-// a target failed.
+// a target failed. The exit code follows the checks alone: a heartbeat that
+// fails or cannot reach its service changes nothing.
 func TestRegisterRunnerOneshotPingsHeartbeat(t *testing.T) {
 	tests := []struct {
 		name       string
 		success    bool
 		failSuffix bool
-		wantPath   string
+		pingStatus int
+		closed     bool
+		wantPaths  []string
+		wantExit   int
 	}{
-		{name: "healthy", success: true, failSuffix: true, wantPath: "/ping/abc"},
-		{name: "failed with fail_suffix", success: false, failSuffix: true, wantPath: "/ping/abc/fail"},
-		{name: "failed without fail_suffix", success: false, failSuffix: false, wantPath: "/ping/abc"},
+		{name: "healthy", success: true, failSuffix: true, wantPaths: []string{"/ping/abc"}, wantExit: 0},
+		{name: "failed with fail_suffix", failSuffix: true, wantPaths: []string{"/ping/abc/fail"}, wantExit: 1},
+		{name: "failed without fail_suffix", wantPaths: []string{"/ping/abc"}, wantExit: 1},
+		{name: "healthy, service refuses", success: true, pingStatus: http.StatusInternalServerError, wantPaths: []string{"/ping/abc"}, wantExit: 0},
+		{name: "healthy, service unreachable", success: true, closed: true, wantExit: 0},
+		{name: "failed, service refuses", pingStatus: http.StatusInternalServerError, wantPaths: []string{"/ping/abc"}, wantExit: 1},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := &pingServer{}
+			svc := &pingServer{status: tc.pingStatus}
 			srv := httptest.NewServer(svc)
 			defer srv.Close()
 
 			lc := fxtest.NewLifecycle(t)
 			shutdowner := &stubShutdowner{}
 			hb := newTestHeartbeat(t, srv.URL+"/ping/abc", tc.failSuffix)
+
+			if tc.closed {
+				srv.Close()
+			}
 
 			if err := registerRunner(lc, shutdowner, config.AppConfig{Mode: config.ModeOneshot},
 				&stubChecker{success: tc.success}, &stubAlerter{}, testTargets(), nil, hb); err != nil {
@@ -94,8 +113,11 @@ func TestRegisterRunnerOneshotPingsHeartbeat(t *testing.T) {
 
 			waitFor(t, func() bool { return shutdowner.called.Load() }, "oneshot did not request shutdown")
 
-			if got := svc.seen(); len(got) != 1 || got[0] != tc.wantPath {
-				t.Errorf("heartbeat calls = %v, want one call on %s", got, tc.wantPath)
+			if got := svc.seen(); !slices.Equal(got, tc.wantPaths) {
+				t.Errorf("heartbeat calls = %v, want %v", got, tc.wantPaths)
+			}
+			if !shutdowner.requested(tc.wantExit) {
+				t.Errorf("shutdown options = %v, want exit code %d", shutdowner.opts, tc.wantExit)
 			}
 		})
 	}
