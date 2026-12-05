@@ -11,6 +11,7 @@ package heartbeat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -33,8 +34,11 @@ type Heartbeat struct {
 	client   *resty.Client
 	recorder metrics.Recorder
 
-	url      string
-	failURL  string
+	url     string
+	failURL string
+	// label names the URL in logs without its secret: the token of a dead
+	// man's switch is in the path or the query, so only the scheme and the
+	// host are shown.
 	label    string
 	method   string
 	interval time.Duration
@@ -45,7 +49,7 @@ type Heartbeat struct {
 func New(cfg config.HeartbeatConfig, userAgent string, rec metrics.Recorder) (*Heartbeat, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("heartbeat url: %w", err)
+		return nil, fmt.Errorf("heartbeat url: %w", withoutURL(err))
 	}
 
 	failURL := u.String()
@@ -63,7 +67,7 @@ func New(cfg config.HeartbeatConfig, userAgent string, rec metrics.Recorder) (*H
 		recorder: rec,
 		url:      u.String(),
 		failURL:  failURL,
-		label:    u.Redacted(),
+		label:    u.Scheme + "://" + u.Host + "/...",
 		method:   cfg.Method,
 		interval: cfg.Interval,
 	}, nil
@@ -122,7 +126,7 @@ func (h *Heartbeat) Close() error {
 func (h *Heartbeat) call(ctx context.Context, target string) error {
 	resp, err := h.client.R().SetContext(ctx).Execute(h.method, target)
 	if err != nil {
-		return fmt.Errorf("calling the heartbeat url: %w", err)
+		return fmt.Errorf("calling the heartbeat url: %w", withoutURL(err))
 	}
 
 	// Only the status code is of interest, and resty leaves the body open
@@ -137,4 +141,14 @@ func (h *Heartbeat) call(ctx context.Context, target string) error {
 	}
 
 	return nil
+}
+
+// withoutURL drops the URL that a *url.Error carries, since the heartbeat URL
+// holds a secret, and keeps the cause.
+func withoutURL(err error) error {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+	}
+
+	return err
 }

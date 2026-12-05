@@ -95,6 +95,8 @@ func TestLoadHeartbeatEnvOverrides(t *testing.T) {
 	}
 }
 
+// An invalid heartbeat is rejected with an error that names the key but not
+// the url, whose path holds a secret token.
 func TestLoadRejectsInvalidHeartbeat(t *testing.T) {
 	const section = "\n[heartbeat]\n"
 
@@ -106,21 +108,21 @@ func TestLoadRejectsInvalidHeartbeat(t *testing.T) {
 		{
 			name:    "url without scheme",
 			body:    `url = "hc-ping.com/5f1b2c3d"`,
-			wantErr: "heartbeat.url \"hc-ping.com/5f1b2c3d\" must use the http or https scheme",
+			wantErr: "heartbeat.url must use the http or https scheme, got \"\"",
 		},
 		{
 			name:    "url with another scheme",
 			body:    `url = "ftp://hc-ping.com/5f1b2c3d"`,
-			wantErr: "must use the http or https scheme",
+			wantErr: "heartbeat.url must use the http or https scheme, got \"ftp\"",
 		},
 		{
 			name:    "url without host",
 			body:    `url = "https:///5f1b2c3d"`,
-			wantErr: "heartbeat.url \"https:///5f1b2c3d\" is missing a host",
+			wantErr: "heartbeat.url is missing a host",
 		},
 		{
 			name:    "unparsable url",
-			body:    `url = "https://hc-ping.com/%zz"`,
+			body:    `url = "https://hc-ping.com/5f1b2c3d%zz"`,
 			wantErr: "heartbeat.url is not a valid url",
 		},
 		{
@@ -154,6 +156,10 @@ func TestLoadRejectsInvalidHeartbeat(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			// The url holds a secret token that must not reach the logs.
+			if strings.Contains(err.Error(), "5f1b2c3d") {
+				t.Errorf("error = %v, want it without the url's token", err)
 			}
 		})
 	}

@@ -7,6 +7,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -611,15 +612,20 @@ func validateHeartbeat(h HeartbeatConfig) error {
 		return nil
 	}
 
+	// The url holds a secret token, so no error repeats it.
 	u, err := url.Parse(h.URL)
 	if err != nil {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err
+		}
+
 		return fmt.Errorf("url is not a valid url: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("url %q must use the http or https scheme", u.Redacted())
+		return fmt.Errorf("url must use the http or https scheme, got %q", u.Scheme)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("url %q is missing a host", u.Redacted())
+		return errors.New("url is missing a host")
 	}
 
 	// time.NewTicker panics on a non-positive interval.

@@ -1,9 +1,11 @@
 package heartbeat
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -186,6 +188,56 @@ func TestPingUnreachable(t *testing.T) {
 	}
 	if ok, fail := rec.counts(); ok != 0 || fail != 1 {
 		t.Errorf("recorded %d successes and %d failures, want 0 and 1", ok, fail)
+	}
+}
+
+// The token of a dead man's switch is in the url's path or query, so neither
+// the log nor the returned error may show it, whether the call fails on the
+// network or with a status.
+func TestPingKeepsTheURLSecret(t *testing.T) {
+	const secret = "5f1b2c3d-secret"
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+
+	refusing := httptest.NewServer(&service{status: http.StatusInternalServerError})
+	defer refusing.Close()
+
+	tests := []struct {
+		name string
+		base string
+	}{
+		{name: "unreachable", base: closedURL},
+		{name: "refused", base: refusing.URL},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			hb := newHeartbeat(t, config.HeartbeatConfig{
+				URL: tc.base + "/ping/" + secret + "?token=" + secret, Proxy: "direct",
+			}, metrics.Nop{})
+
+			err := hb.Ping(t.Context(), false)
+			if err == nil {
+				t.Fatal("Ping succeeded, want an error")
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error = %q, want it without the url's token", err)
+			}
+			if strings.Contains(logs.String(), secret) {
+				t.Errorf("log = %q, want it without the url's token", logs.String())
+			}
+			if !strings.Contains(logs.String(), "Heartbeat failed") {
+				t.Errorf("log = %q, want the failure logged", logs.String())
+			}
+		})
 	}
 }
 
