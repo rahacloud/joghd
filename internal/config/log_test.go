@@ -100,3 +100,18 @@ func TestLoadLogEnvOverrides(t *testing.T) {
 		t.Errorf("log.output = %q, want %q", cfg.Log.Output, want)
 	}
 }
+
+// Spaces around the commas are dropped, so "stdout, stderr" names two
+// streams rather than a file called " stderr".
+func TestLoadLogEnvOutputSpaces(t *testing.T) {
+	t.Setenv("JOGHD_LOG__OUTPUT", " stdout , stderr,  /var/log/joghd.log ")
+
+	cfg, err := Load(writeConfig(t, minimalConfig))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if want := []string{"stdout", "stderr", "/var/log/joghd.log"}; !slices.Equal(cfg.Log.Output, want) {
+		t.Errorf("log.output = %q, want %q", cfg.Log.Output, want)
+	}
+}

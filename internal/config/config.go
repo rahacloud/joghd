@@ -230,9 +230,16 @@ func Load(configPath string) (*Config, error) {
 			key = strings.ToLower(strings.TrimPrefix(key, EnvPrefix))
 			key = strings.ReplaceAll(key, "__", ".")
 
-			// A list cannot be written in one variable otherwise.
+			// A list cannot be written in one variable otherwise. Spaces
+			// around a comma are dropped, so "stdout, stderr" does not
+			// open a file named " stderr".
 			if key == "log.output" {
-				return key, strings.Split(value, ",")
+				items := strings.Split(value, ",")
+				for i := range items {
+					items[i] = strings.TrimSpace(items[i])
+				}
+
+				return key, items
 			}
 
 			return key, value
