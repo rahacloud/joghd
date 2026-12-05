@@ -9,13 +9,24 @@
 [app]
 # Run mode: "oneshot" (check once and exit) or "continuous" (persistent monitoring)
 mode = "continuous"
-# Log level: debug, info, warn, error
-log_level = "info"
 # Maximum concurrent health checks (must be at least 1)
 concurrency = 10
 # Re-send an alert for a still-unhealthy target every N check intervals.
 # Set to 0 to disable reminders.
 reminder_multiplier = 6
+
+[log]
+# Log level: debug, info, warn, error. Replaces app.log_level, which still
+# works for this release with a deprecation warning.
+level = "info"
+# Record format: "text" or "json" (for log shippers such as Loki or Vector)
+format = "text"
+# Where every record goes: "stderr", "stdout" and/or file paths. A file is
+# appended to, created with mode 0640 if missing, and reopened on SIGHUP (not
+# on Windows) for logrotate. Its directory must exist. The -log-file flag adds
+# one more file.
+output = ["stderr"]
+# output = ["stderr", "/var/log/joghd/joghd.log"]
 
 [http]
 # Default request timeout

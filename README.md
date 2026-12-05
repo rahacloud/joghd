@@ -79,6 +79,7 @@ without standing up a monitoring stack:
 - **Jittered scheduling**: targets sharing an interval do not all probe on the
   same instant
 - **Prometheus metrics**: an optional `/metrics` endpoint with each target's up/down state, latency, status code and certificate expiry, plus alert delivery counters, for Grafana dashboards and Alertmanager rules
+- **Configurable logging**: text or JSON records to stderr, stdout and log files, with `SIGHUP` reopening the files for `logrotate`
 - **Correlation IDs**: every alert carries a UUIDv7 that appears in the logs
   and in the message, so one incident is traceable end to end
 - **Extensible**: implement the `Alerter` interface to add a channel
@@ -130,12 +131,14 @@ Building from source requires **Go 1.27** or newer.
 
 ### Flags
 
-| Flag       | Default       | Description                                     |
-| ---------- | ------------- | ----------------------------------------------- |
-| `-config`  | `config.toml` | Path to the configuration file                  |
-| `-mode`    | from config   | `oneshot` or `continuous`, overrides `app.mode` |
-| `-quiet`   | `false`       | Suppress the startup banner (useful under cron) |
-| `-version` | `false`       | Print version information and exit              |
+| Flag          | Default       | Description                                     |
+| ------------- | ------------- | ----------------------------------------------- |
+| `-config`     | `config.toml` | Path to the configuration file                  |
+| `-mode`       | from config   | `oneshot` or `continuous`, overrides `app.mode` |
+| `-log-file`   | none          | A log file to add to `log.output`               |
+| `-log-format` | from config   | `text` or `json`, overrides `log.format`        |
+| `-quiet`      | `false`       | Suppress the startup banner (useful under cron) |
+| `-version`    | `false`       | Print version information and exit              |
 
 Configuration is validated at startup: an invalid mode, a non-positive
 concurrency, retry or interval value, or an enabled alerter missing its
@@ -152,8 +155,10 @@ Create a `config.toml` file (see `configs/config.example.toml`):
 ```toml
 [app]
 mode = "continuous"
-log_level = "info"
 concurrency = 10
+
+[log]
+level = "info"
 
 [http]
 timeout = "10s"
@@ -279,6 +284,23 @@ Every per-target series carries the labels `target`, `company` and `scheme` (`ht
 
 The counters exist at zero from startup, so rules such as `increase(joghd_alert_failures_total[1h]) > 0` work before anything has happened. The Go runtime and process metrics (`go_*`, `process_*`) are served too. A useful pair of alert rules: `joghd_target_up == 0` for a target that is down, and `up{job="joghd"} == 0` or `absent(joghd_build_info)` for Joghd itself, since a stopped monitor sends no alerts of its own.
 
+### Logging
+
+Logs are configured in the `[log]` section:
+
+```toml
+[log]
+level = "info"                                  # debug, info, warn or error
+format = "text"                                 # text or json
+output = ["stderr", "/var/log/joghd/joghd.log"] # stderr, stdout or a file path
+```
+
+Every record goes to each entry of `output`, so the example keeps the console and a file at the same time. The default is `["stderr"]`, which suits systemd, Docker and Kubernetes, where something else collects stderr. A file is opened in append mode, so a restart continues the same file, and it is created with mode `0640` if it does not exist. Its directory must exist: Joghd refuses to start when it cannot open a file. Every record carries a timestamp, a level and a message in both formats; `json` is for log shippers such as Loki, Vector or Elasticsearch.
+
+The `-log-file` flag adds a file to `output` rather than replacing it, so a run from a console still prints, and `-log-format` overrides `format`. `app.log_level` still sets the level for this release, with a deprecation warning at startup; `log.level` wins when both are set. Move it to `log.level` before the next release removes it.
+
+Joghd does not rotate its files. On Linux, `logrotate` with `copytruncate` works on the append-mode file. Joghd also reopens its log files on `SIGHUP` (not on Windows), so `logrotate` can also use `create` with a `postrotate` script that sends `SIGHUP` to Joghd, for example `systemctl kill -s HUP joghd` when your unit is named `joghd`.
+
 ## Environment variables
 
 Environment variables override config file values (prefix: `JOGHD_`):
@@ -286,7 +308,10 @@ Environment variables override config file values (prefix: `JOGHD_`):
 | Variable                              | Description                                                   |
 | ------------------------------------- | ------------------------------------------------------------- |
 | `JOGHD_APP__MODE`                     | Run mode (`oneshot` or `continuous`)                          |
-| `JOGHD_APP__LOG_LEVEL`                | Log level (`debug`, `info`, `warn`, `error`)                  |
+| `JOGHD_LOG__LEVEL`                    | Log level (`debug`, `info`, `warn`, `error`)                  |
+| `JOGHD_LOG__FORMAT`                   | Log format (`text` or `json`)                                 |
+| `JOGHD_LOG__OUTPUT`                   | Comma-separated log outputs, e.g. `stderr,/tmp/joghd.log`     |
+| `JOGHD_APP__LOG_LEVEL`                | Deprecated log level, `JOGHD_LOG__LEVEL` wins over it         |
 | `JOGHD_HTTP__TIMEOUT`                 | Default HTTP timeout                                          |
 | `JOGHD_HTTP__PROXY`                   | Default proxy for checks and alerts (URL or `direct`)         |
 | `JOGHD_HTTP__CERT_EXPIRY_WARNING`     | Certificate expiry window, e.g. `336h` (`0` turns it off)     |
@@ -317,6 +342,24 @@ The `deb`/`rpm`/`apk` packages install the binary to `/usr/bin/joghd` and an
 example configuration to `/etc/joghd/config.example.toml`. Copy it to
 `/etc/joghd/config.toml` and run the binary in `continuous` mode from a unit
 file.
+
+### Windows
+
+Nothing collects stderr from a Windows service or a Task Scheduler job, so give Joghd a log file. The directory must exist:
+
+```powershell
+New-Item -ItemType Directory -Force C:\ProgramData\joghd\logs
+joghd.exe -config C:\ProgramData\joghd\config.toml -mode continuous -quiet -log-file C:\ProgramData\joghd\logs\joghd.log
+```
+
+Or set it in the configuration, with forward slashes or single quotes so TOML does not read the backslashes as escapes:
+
+```toml
+[log]
+output = ['C:\ProgramData\joghd\logs\joghd.log']
+```
+
+Joghd does not rotate the file and Windows has no `SIGHUP`, so stop Joghd before you move the file away.
 
 ### Kubernetes
 
@@ -384,6 +427,10 @@ Yes. Set `http.cert_expiry_warning`, for example to `"336h"`, and an HTTPS check
 ### Can it check from behind a proxy, or through one?
 
 Yes. `http.proxy` routes every check and alert through an HTTP, HTTPS or SOCKS5 proxy, and each target and alerter can override it, including with `direct` (see [Proxies](#proxies)).
+
+### Can it write its logs to a file, or as JSON?
+
+Yes. List a file path in `log.output` or pass `-log-file`, and set `log.format = "json"` for a log shipper (see [Logging](#logging)).
 
 ### What does the name mean?
 
