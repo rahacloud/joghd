@@ -77,6 +77,21 @@ func TestObserveAlertCountsByOutcome(t *testing.T) {
 	}
 }
 
+func TestObserveHeartbeatCountsByOutcome(t *testing.T) {
+	m := New("1.5.0", "abc")
+
+	m.ObserveHeartbeat(nil)
+	m.ObserveHeartbeat(nil)
+	m.ObserveHeartbeat(errors.New("hc-ping.com is down"))
+
+	if got := testutil.ToFloat64(m.heartbeats); got != 2 {
+		t.Errorf("heartbeats = %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(m.heartbeatFailures); got != 1 {
+		t.Errorf("heartbeat failures = %v, want 1", got)
+	}
+}
+
 func TestHandlerServesTheRegistry(t *testing.T) {
 	m := New("1.5.0", "abc")
 	m.RegisterTarget(domain.Target{Name: "db", URL: "tcp://db.example.com:5432", Company: "raha"})
@@ -103,6 +118,8 @@ func TestHandlerServesTheRegistry(t *testing.T) {
 	for _, want := range []string{
 		`joghd_build_info{commit="abc",version="1.5.0"} 1`,
 		`joghd_checks_total{company="raha",result="failure",scheme="tcp",target="db"} 0`,
+		`joghd_heartbeats_total 0`,
+		`joghd_heartbeat_failures_total 0`,
 		`go_goroutines`,
 	} {
 		if !strings.Contains(string(body), want) {

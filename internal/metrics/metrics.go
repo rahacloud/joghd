@@ -1,8 +1,8 @@
 // Package metrics exposes joghd's view of its targets as Prometheus metrics.
 //
 // [Metrics] keeps one series per target for its latest check (up, latency,
-// status code, certificate expiry) plus counters for checks and alert
-// deliveries, on a registry of its own so nothing but joghd's metrics and the
+// status code, certificate expiry) plus counters for checks, alert deliveries
+// and heartbeats, on a registry of its own so nothing but joghd's metrics and the
 // Go runtime's ends up on /metrics. [Nop] is the [Recorder] used when no
 // metrics endpoint is configured.
 package metrics
@@ -47,6 +47,10 @@ type Recorder interface {
 	// ObserveAlert records one delivery attempt of alert by the named
 	// alerter; err is nil when it was delivered.
 	ObserveAlert(alerter string, alert domain.Alert, err error)
+
+	// ObserveHeartbeat records one heartbeat call; err is nil when the
+	// external service accepted it.
+	ObserveHeartbeat(err error)
 }
 
 // Nop is a Recorder that records nothing.
@@ -56,6 +60,7 @@ func (Nop) RegisterTarget(domain.Target)             {}
 func (Nop) RegisterAlerter(string)                   {}
 func (Nop) ObserveCheck(domain.CheckResult)          {}
 func (Nop) ObserveAlert(string, domain.Alert, error) {}
+func (Nop) ObserveHeartbeat(error)                   {}
 
 // Metrics is the Prometheus-backed Recorder.
 type Metrics struct {
@@ -70,6 +75,9 @@ type Metrics struct {
 	checks        *prometheus.CounterVec
 	alerts        *prometheus.CounterVec
 	alertFailures *prometheus.CounterVec
+
+	heartbeats        prometheus.Counter
+	heartbeatFailures prometheus.Counter
 }
 
 // New builds the metrics and registers them, together with the Go runtime and
@@ -98,6 +106,13 @@ func New(version, commit string) *Metrics {
 		alertFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace, Name: "alert_failures_total", Help: "Alerts an alerter failed to deliver, by alerter and kind.",
 		}, []string{"alerter", "kind"}),
+
+		heartbeats: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace, Name: "heartbeats_total", Help: "Heartbeats the external service accepted.",
+		}),
+		heartbeatFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace, Name: "heartbeat_failures_total", Help: "Heartbeats that failed or that the external service refused.",
+		}),
 	}
 
 	buildInfo := prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -111,6 +126,7 @@ func New(version, commit string) *Metrics {
 		buildInfo,
 		m.up, m.latency, m.status, m.attempts, m.lastCheck, m.certExpiry,
 		m.checks, m.alerts, m.alertFailures,
+		m.heartbeats, m.heartbeatFailures,
 	)
 
 	return m
@@ -165,6 +181,16 @@ func (m *Metrics) ObserveAlert(alerter string, alert domain.Alert, err error) {
 	}
 
 	m.alerts.WithLabelValues(alerter, kindOf(alert.Type)).Inc()
+}
+
+func (m *Metrics) ObserveHeartbeat(err error) {
+	if err != nil {
+		m.heartbeatFailures.Inc()
+
+		return
+	}
+
+	m.heartbeats.Inc()
 }
 
 // kindOf is the alert type as a label value: failure, reminder or recovery.
