@@ -156,6 +156,56 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 			body:    minimalConfig + "\n[alerters.raha]\ntype = \"telegram\"\nenabled = true\nbot_token = \"t\"\nchat_id = \"-100\"\nproxy = \"socks5://\"\n",
 			wantErr: "alerters.raha.proxy",
 		},
+		{
+			name:    "smtp alerter without host",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\n",
+			wantErr: "alerters.mail.host is required",
+		},
+		{
+			name:    "smtp alerter without from",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nto = [\"ops@example.com\"]\n",
+			wantErr: "alerters.mail.from is required",
+		},
+		{
+			name:    "smtp alerter without recipients",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\n",
+			wantErr: "alerters.mail.to needs at least one address",
+		},
+		{
+			name:    "smtp alerter with a bad recipient",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"not an address\"]\n",
+			wantErr: "is not a valid address",
+		},
+		{
+			name:    "smtp alerter with an unknown tls mode",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\ntls = \"ssl\"\n",
+			wantErr: "alerters.mail.tls",
+		},
+		{
+			name:    "smtp alerter with a bad port",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\nport = 70000\n",
+			wantErr: "alerters.mail.port",
+		},
+		{
+			name:    "smtp alerter with an unknown auth",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\nusername = \"u\"\npassword = \"p\"\nauth = \"carrier-pigeon\"\n",
+			wantErr: "alerters.mail.auth",
+		},
+		{
+			name:    "smtp alerter with auth but no username",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\nauth = \"plain\"\n",
+			wantErr: "username is required",
+		},
+		{
+			name:    "smtp alerter with username but no password",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\nusername = \"u\"\n",
+			wantErr: "password is required",
+		},
+		{
+			name:    "smtp alerter behind an http proxy",
+			body:    minimalConfig + "\n[alerters.mail]\ntype = \"smtp\"\nenabled = true\nhost = \"smtp.example.com\"\nfrom = \"joghd@example.com\"\nto = [\"ops@example.com\"]\nproxy = \"http://127.0.0.1:3128\"\n",
+			wantErr: "cannot carry SMTP",
+		},
 	}
 
 	for _, tc := range tests {

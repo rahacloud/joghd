@@ -1,10 +1,10 @@
 // Command joghd is a URL health check and uptime monitoring service.
 //
 // It probes HTTP and HTTPS endpoints on a schedule, retries with exponential
-// backoff before believing a failure, and pushes alerts to Telegram and
-// Mattermost when a target goes down, is still down, or recovers. It runs
-// either as a one-shot check that exits with a non-zero status (suitable for
-// cron or a CI job) or as a long-lived monitor.
+// backoff before believing a failure, and pushes alerts to Telegram,
+// Mattermost and email (SMTP) when a target goes down, is still down, or
+// recovers. It runs either as a one-shot check that exits with a non-zero
+// status (suitable for cron or a CI job) or as a long-lived monitor.
 //
 // Usage:
 //
@@ -225,6 +225,24 @@ func provideAlerter(alerters map[string]config.AlerterConfig, rec metrics.Record
 		case config.AlerterTypeMattermost:
 			inner = alerter.NewMattermostAlerter(name, a.WebhookURL, a.Channel, a.Username, a.IconURL, a.Timeout,
 				alerter.WithProxy(a.Proxy))
+		case config.AlerterTypeSMTP:
+			smtp, err := alerter.NewSMTPAlerter(name, alerter.SMTPConfig{
+				Host:     a.Host,
+				Port:     a.Port,
+				TLS:      alerter.SMTPTLS(a.TLS),
+				Auth:     a.Auth,
+				Username: a.Username,
+				Password: a.Password,
+				From:     a.From,
+				To:       a.To,
+				Timeout:  a.Timeout,
+				Proxy:    a.Proxy,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("alerter %q: %w", name, err)
+			}
+
+			inner = smtp
 		default:
 			return nil, fmt.Errorf("unsupported alerter type %q for %q", a.Type, name)
 		}
@@ -233,7 +251,13 @@ func provideAlerter(alerters map[string]config.AlerterConfig, rec metrics.Record
 		composite.Add(alerter.NewCompanyFilter(alerter.NewInstrumented(inner, rec), a.Companies))
 		enabled++
 
-		slog.Info("Alerter enabled", "name", name, "type", a.Type, "companies", a.Companies, "proxy", proxy.Label(a.Proxy))
+		route := proxy.Label(a.Proxy)
+		// SMTP dials like a TCP check: without a proxy it goes direct.
+		if a.Type == config.AlerterTypeSMTP && a.Proxy == "" {
+			route = proxy.Direct
+		}
+
+		slog.Info("Alerter enabled", "name", name, "type", a.Type, "companies", a.Companies, "proxy", route)
 	}
 
 	if enabled == 0 {

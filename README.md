@@ -1,6 +1,6 @@
 <div align="center">
   <h1>Joghd 🦉</h1>
-  <p><strong>Self-hosted uptime monitoring and HTTP health checks with Telegram and Mattermost alerts.</strong></p>
+  <p><strong>Self-hosted uptime monitoring and HTTP health checks with Telegram, Mattermost and email alerts.</strong></p>
   <img alt="GitHub Actions Test Workflow Status" src="https://img.shields.io/github/actions/workflow/status/rahacloud/joghd/test.yaml?style=for-the-badge&logo=github&label=tests">
   <img alt="GitHub Actions Release Workflow Status" src="https://img.shields.io/github/actions/workflow/status/rahacloud/joghd/release.yaml?style=for-the-badge&logo=github&label=release">
   <img alt="GitHub go.mod Go version" src="https://img.shields.io/github/go-mod/go-version/rahacloud/joghd?style=for-the-badge&logo=go">
@@ -21,7 +21,7 @@
 tool written in **Go**. It runs **HTTP/HTTPS health checks** against a list of
 **endpoints**, validates the returned **status code**, retries with exponential
 backoff, and sends **downtime alerts** and **recovery notifications** to
-**Telegram** and **Mattermost**.
+**Telegram**, **Mattermost** and **email** (SMTP).
 
 It is a single static binary with no database, no web UI, and no agent to
 install — you give it a TOML file listing URLs and where to shout, and it
@@ -52,8 +52,9 @@ without standing up a monitoring stack:
 - **Cron-friendly health checks.** `oneshot` mode exits `1` if anything is
   down, so it drops straight into a cron job, a CI pipeline, a Kubernetes
   `Job`, or a deployment smoke test.
-- **Alerting where your team already is.** Telegram bot messages and
-  Mattermost incoming webhooks, no PagerDuty contract required.
+- **Alerting where your team already is.** Telegram bot messages,
+  Mattermost incoming webhooks and email through any SMTP server, no
+  PagerDuty contract required.
 - **Multi-tenant routing.** One process can watch many customers' URLs and
   route each company's alerts to a different chat.
 - **No moving parts.** No Postgres, no Redis, no Prometheus, no scrape
@@ -67,8 +68,9 @@ without standing up a monitoring stack:
   multiplier and cap, so a single blip is not paged out
 - **Failure, reminder and recovery alerts**: you are told when a target goes
   down, periodically while it stays down, and when it comes back
-- **Multiple alert channels**: Telegram and Mattermost, with per-company
-  routing and a catch-all
+- **Multiple alert channels**: Telegram, Mattermost and email (SMTP with
+  STARTTLS, implicit TLS and authentication), with per-company routing and a
+  catch-all
 - **Per-target configuration**: method, expected status code, custom headers,
   timeout and check interval
 - **TCP connect checks**: `tcp://host:port` targets watch databases, SSH and anything else that is not HTTP
@@ -194,6 +196,19 @@ webhook_url = "https://mattermost.example.com/hooks/xxxxxxxxxxxxxxxxxxxxxxxxxx"
 # Optional: its own route, instead of inheriting http.proxy
 proxy = "direct"
 
+[alerters.oncall_email]
+type = "smtp"
+enabled = true
+host = "smtp.example.com"
+# Optional: "starttls" (default, port 587), "tls" (port 465) or "none" (port 25)
+tls = "starttls"
+# port = 587
+username = "joghd@example.com"
+# Secret: set it with JOGHD_ALERTERS__ONCALL_EMAIL__PASSWORD
+password = "app-password"
+from = "Joghd <joghd@example.com>"
+to = ["oncall@example.com", "ops@example.com"]
+
 [[targets]]
 name = "Production API"
 url = "https://api.example.com/health"
@@ -226,6 +241,14 @@ cert_expiry_warning = "-1s"
 ### Proxies
 
 `http.proxy` is the default route for every target and every alerter. It takes a proxy URL with an `http`, `https`, `socks5` or `socks5h` scheme, the literal `direct` for no proxy at all, or nothing, in which case HTTP traffic follows the standard `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables. A target or an alerter can set its own `proxy` with the same values; one that sets none inherits `http.proxy`, so a single setting covers both the checks and the alerts. `direct` also ignores the environment variables. Credentials in a proxy URL are accepted and redacted in the logs.
+
+### Email alerts
+
+An alerter with `type = "smtp"` sends each alert as one plain-text email to every address in `to`. `host`, `from` and `to` are required. `tls` selects the encryption: `starttls` (the default) requires STARTTLS and fails rather than send in plain text, `tls` speaks TLS from the first byte (SMTPS), and `none` never encrypts and is only for a relay on a trusted network. `port` defaults to 587, 465 or 25 to match.
+
+Set `username` and `password` to authenticate. `auth` then defaults to `auto`, which picks the strongest mechanism the server offers; PLAIN and LOGIN are used only over an encrypted connection. Set `auth` to name one: `plain`, `login`, `cram-md5`, `scram-sha-1`, `scram-sha-256` and their `-plus` forms, or `ntlm`. A relay without TLS that only takes PLAIN or LOGIN needs `auth = "plain-noenc"` or `"login-noenc"`, which send the password in clear text. Without a `username`, Joghd sends without authentication.
+
+SMTP is not HTTP, so an smtp alerter goes direct or through a `socks5://` / `socks5h://` proxy, like a [TCP check](#tcp-checks), and does not read the proxy environment variables. Joghd refuses to start when it would use an HTTP proxy, including one inherited from `http.proxy`; give the alerter `proxy = "direct"` or a SOCKS5 proxy.
 
 ### TCP checks
 
@@ -270,6 +293,8 @@ Environment variables override config file values (prefix: `JOGHD_`):
 | `JOGHD_ALERTERS__<NAME>__BOT_TOKEN`   | Telegram bot token for instance `<name>` (double underscores) |
 | `JOGHD_ALERTERS__<NAME>__CHAT_ID`     | Telegram chat ID for instance `<name>`                        |
 | `JOGHD_ALERTERS__<NAME>__WEBHOOK_URL` | Mattermost incoming webhook URL for instance `<name>`         |
+| `JOGHD_ALERTERS__<NAME>__USERNAME`    | SMTP login for instance `<name>`                              |
+| `JOGHD_ALERTERS__<NAME>__PASSWORD`    | SMTP password for instance `<name>`                           |
 
 Env variables use `__` (double underscore) to separate structural levels,
 matching the koanf provider — e.g. `JOGHD_ALERTERS__RAHACLOUD__BOT_TOKEN`
@@ -391,4 +416,4 @@ GPL-3.0. See [LICENSE](LICENSE).
 
 ---
 
-<sub>**Keywords:** uptime monitoring, uptime monitor, website monitoring, HTTP health check, health check service, endpoint monitoring, URL monitoring, status code checker, downtime alerts, availability monitoring, site monitoring, self-hosted monitoring, Telegram alerts, Telegram bot notifications, Mattermost webhook alerts, Go monitoring tool, Golang uptime checker, CLI uptime monitor, cron health check, Kubernetes health check, Docker uptime monitor, synthetic monitoring, API monitoring, TCP port monitoring, SSL certificate expiry monitoring, TLS certificate expiry alerts, SOCKS5 proxy monitoring.</sub>
+<sub>**Keywords:** uptime monitoring, uptime monitor, website monitoring, HTTP health check, health check service, endpoint monitoring, URL monitoring, status code checker, downtime alerts, availability monitoring, site monitoring, self-hosted monitoring, Telegram alerts, Telegram bot notifications, Mattermost webhook alerts, email alerts, SMTP alerts, Go monitoring tool, Golang uptime checker, CLI uptime monitor, cron health check, Kubernetes health check, Docker uptime monitor, synthetic monitoring, API monitoring, TCP port monitoring, SSL certificate expiry monitoring, TLS certificate expiry alerts, SOCKS5 proxy monitoring.</sub>

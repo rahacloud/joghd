@@ -175,6 +175,16 @@ func TestProvideAlerter(t *testing.T) {
 			wantNames: []string{"telegram:raha", "mattermost:team"},
 		},
 		{
+			name: "smtp is built",
+			alerters: map[string]config.AlerterConfig{
+				"mail": {
+					Type: config.AlerterTypeSMTP, Enabled: true, Host: "smtp.example.com", Port: 587, TLS: "starttls",
+					From: "joghd@example.com", To: []string{"ops@example.com"}, Timeout: time.Second,
+				},
+			},
+			wantNames: []string{"smtp:mail"},
+		},
+		{
 			name: "unsupported type is rejected",
 			alerters: map[string]config.AlerterConfig{
 				"raha": {Type: "carrier-pigeon", Enabled: true},

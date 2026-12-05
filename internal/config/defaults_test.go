@@ -52,6 +52,42 @@ chat_id = "-100"
 	}
 }
 
+// An smtp alerter gets the port of its tls mode, and "auto" auth once it has
+// a username.
+func TestLoadDefaultsSMTP(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalConfig+`
+[alerters.starttls]
+type = "smtp"
+enabled = true
+host = "smtp.example.com"
+username = "joghd"
+password = "s3cret"
+from = "joghd@example.com"
+to = ["ops@example.com"]
+
+[alerters.smtps]
+type = "smtp"
+enabled = true
+host = "smtp.example.com"
+tls = "tls"
+from = "joghd@example.com"
+to = ["ops@example.com"]
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	starttls := cfg.Alerters["starttls"]
+	if starttls.TLS != "starttls" || starttls.Port != 587 || starttls.Auth != DefaultSMTPAuth {
+		t.Errorf("starttls defaults: tls = %q, port = %d, auth = %q", starttls.TLS, starttls.Port, starttls.Auth)
+	}
+
+	smtps := cfg.Alerters["smtps"]
+	if smtps.Port != 465 || smtps.Auth != "" {
+		t.Errorf("smtps defaults: port = %d, auth = %q", smtps.Port, smtps.Auth)
+	}
+}
+
 func TestParseLogLevel(t *testing.T) {
 	if _, ok := ParseLogLevel("DEBUG"); !ok {
 		t.Error(`ParseLogLevel("DEBUG") should be case-insensitive`)

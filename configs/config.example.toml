@@ -100,6 +100,30 @@ timeout = "10s"
 # inherits http.proxy.
 # proxy = "direct"
 
+[alerters.oncall_email]
+type = "smtp"
+enabled = false
+host = "smtp.example.com"
+# Encryption: "starttls" (default; fails if the server does not offer it),
+# "tls" (implicit TLS, SMTPS) or "none" (plain text, trusted relays only).
+tls = "starttls"
+# Optional; defaults to 587 for starttls, 465 for tls and 25 for none.
+# port = 587
+# Optional credentials. Without a username nothing authenticates. The
+# password can be overridden via JOGHD_ALERTERS__ONCALL_EMAIL__PASSWORD.
+username = "joghd@example.com"
+password = "app-password"
+# Optional; defaults to "auto" when username is set. Also: "plain", "login",
+# "cram-md5", "scram-sha-256", ... and "plain-noenc" / "login-noenc" for a
+# relay without TLS.
+# auth = "auto"
+from = "Joghd <joghd@example.com>"
+to = ["oncall@example.com"]
+timeout = "10s"
+# SMTP cannot go through an HTTP proxy: use "direct" or a socks5:// proxy
+# when http.proxy is an HTTP proxy.
+# proxy = "direct"
+
 # Define targets to monitor
 # Each target is defined as [[targets]]
 

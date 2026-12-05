@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -20,8 +21,10 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/providers/structs"
 	"github.com/knadh/koanf/v2"
+	gomail "github.com/wneessen/go-mail"
 	"go.uber.org/fx"
 
+	"github.com/rahacloud/joghd/internal/alerter"
 	"github.com/rahacloud/joghd/internal/domain"
 	"github.com/rahacloud/joghd/internal/proxy"
 )
@@ -48,6 +51,10 @@ const (
 	DefaultTargetInterval = 30 * time.Second
 	DefaultExpectedStatus = http.StatusOK
 	DefaultAlerterTimeout = 10 * time.Second
+
+	// DefaultSMTPAuth lets the SMTP client pick the strongest mechanism the
+	// server offers.
+	DefaultSMTPAuth = "auto"
 )
 
 // AlertFanoutTimeout bounds how long a single alert fan-out may take. It is a
@@ -106,6 +113,7 @@ type AlerterType string
 const (
 	AlerterTypeTelegram   AlerterType = "telegram"
 	AlerterTypeMattermost AlerterType = "mattermost"
+	AlerterTypeSMTP       AlerterType = "smtp"
 )
 
 // AppConfig holds application-level settings.
@@ -169,8 +177,22 @@ type AlerterConfig struct {
 	// defaults and are all optional.
 	WebhookURL string `koanf:"webhook_url"`
 	Channel    string `koanf:"channel"`
-	Username   string `koanf:"username"`
 	IconURL    string `koanf:"icon_url"`
+
+	// Username is the display name of a mattermost alerter and the login of
+	// an smtp alerter.
+	Username string `koanf:"username"`
+
+	// SMTP fields. Port defaults to the port of TLS, TLS to "starttls", and
+	// Auth to "auto" when Username is set; without a Username nothing
+	// authenticates.
+	Host     string   `koanf:"host"`
+	Port     int      `koanf:"port"`
+	TLS      string   `koanf:"tls"`
+	Auth     string   `koanf:"auth"`
+	Password string   `koanf:"password"`
+	From     string   `koanf:"from"`
+	To       []string `koanf:"to"`
 }
 
 // Load loads configuration from file and environment variables.
@@ -308,6 +330,18 @@ func ProvideConfig(params CLIParams) (Sections, error) {
 	}, nil
 }
 
+func applySMTPDefaults(a *AlerterConfig) {
+	if a.TLS == "" {
+		a.TLS = string(alerter.SMTPTLSStartTLS)
+	}
+	if a.Port == 0 {
+		a.Port = alerter.SMTPTLS(a.TLS).DefaultPort()
+	}
+	if a.Auth == "" && a.Username != "" {
+		a.Auth = DefaultSMTPAuth
+	}
+}
+
 func applyDefaults(cfg *Config) {
 	for name, a := range cfg.Alerters {
 		if a.Timeout == 0 {
@@ -317,6 +351,9 @@ func applyDefaults(cfg *Config) {
 		// only needs its own when the two must take different routes.
 		if a.Proxy == "" {
 			a.Proxy = cfg.HTTP.Proxy
+		}
+		if a.Type == AlerterTypeSMTP {
+			applySMTPDefaults(&a)
 		}
 		cfg.Alerters[name] = a
 	}
@@ -440,6 +477,10 @@ func validateAlerters(alerters map[string]AlerterConfig) error {
 			if a.WebhookURL == "" {
 				return fmt.Errorf("alerters.%s.webhook_url is required when enabled", name)
 			}
+		case AlerterTypeSMTP:
+			if err := validateSMTP(a); err != nil {
+				return fmt.Errorf("alerters.%s.%w", name, err)
+			}
 		case "":
 			return fmt.Errorf("alerters.%s.type is required", name)
 		default:
@@ -455,6 +496,59 @@ func validateAlerters(alerters map[string]AlerterConfig) error {
 		if err := proxy.Validate(a.Proxy); err != nil {
 			return fmt.Errorf("alerters.%s.proxy: %w", name, err)
 		}
+	}
+
+	return nil
+}
+
+// validateSMTP checks the fields of an smtp alerter. Each error starts with
+// the key it is about, for the caller to prefix with the alerter.
+func validateSMTP(a AlerterConfig) error {
+	if a.Host == "" {
+		return fmt.Errorf("host is required when enabled")
+	}
+	switch alerter.SMTPTLS(a.TLS) {
+	case alerter.SMTPTLSStartTLS, alerter.SMTPTLSImplicit, alerter.SMTPTLSNone:
+	default:
+		return fmt.Errorf("tls %q must be %q, %q or %q", a.TLS,
+			alerter.SMTPTLSStartTLS, alerter.SMTPTLSImplicit, alerter.SMTPTLSNone)
+	}
+
+	if a.Port < 1 || a.Port > 65535 {
+		return fmt.Errorf("port %d is not a valid port", a.Port)
+	}
+
+	auth, err := alerter.ParseSMTPAuth(a.Auth)
+	if err != nil {
+		return fmt.Errorf("auth: %w", err)
+	}
+	if auth != gomail.SMTPAuthNoAuth && a.Username == "" {
+		return fmt.Errorf("username is required when auth is %q", a.Auth)
+	}
+	if a.Username != "" && a.Password == "" {
+		return fmt.Errorf("password is required when username is set")
+	}
+
+	if a.From == "" {
+		return fmt.Errorf("from is required when enabled")
+	}
+	if _, err := mail.ParseAddress(a.From); err != nil {
+		return fmt.Errorf("from %q is not a valid address: %w", a.From, err)
+	}
+	if len(a.To) == 0 {
+		return fmt.Errorf("to needs at least one address")
+	}
+	for _, to := range a.To {
+		if _, err := mail.ParseAddress(to); err != nil {
+			return fmt.Errorf("to %q is not a valid address: %w", to, err)
+		}
+	}
+
+	// SMTP is not HTTP: only a SOCKS5 proxy can carry it. The proxy may be
+	// inherited from http.proxy, hence the hint.
+	if a.Proxy != "" && a.Proxy != proxy.Direct && proxy.Validate(a.Proxy) == nil && !proxy.IsSOCKS(a.Proxy) {
+		return fmt.Errorf("proxy %q is an HTTP proxy, which cannot carry SMTP; "+
+			"give the alerter a socks5:// proxy or proxy = %q", proxy.Label(a.Proxy), proxy.Direct)
 	}
 
 	return nil
