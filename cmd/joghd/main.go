@@ -382,7 +382,8 @@ func registerRunner(
 }
 
 // runContinuous runs the scheduler until ctx is cancelled, and the heartbeat,
-// when hb is not nil, for as long as the scheduler runs.
+// when hb is not nil, for as long as the scheduler runs and its checks still
+// finish.
 func runContinuous(ctx context.Context, sched *scheduler.Scheduler, hb *heartbeat.Heartbeat) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -392,7 +393,7 @@ func runContinuous(ctx context.Context, sched *scheduler.Scheduler, hb *heartbea
 
 	if hb != nil {
 		wg.Go(func() {
-			hb.Run(ctx)
+			hb.Run(ctx, sched.Alive)
 		})
 	}
 

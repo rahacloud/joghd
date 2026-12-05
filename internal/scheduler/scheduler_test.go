@@ -3,11 +3,13 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/rahacloud/joghd/internal/checker"
 	"github.com/rahacloud/joghd/internal/config"
 	"github.com/rahacloud/joghd/internal/domain"
 	"github.com/rahacloud/joghd/internal/metrics"
@@ -370,4 +372,63 @@ func TestTickIntervalIsJittered(t *testing.T) {
 			t.Error("every gap was exactly the interval; the jitter is not being applied")
 		}
 	})
+}
+
+// blockingChecker hangs every check until its context is cancelled, like a
+// dial with no deadline.
+type blockingChecker struct{ stubChecker }
+
+func (b *blockingChecker) Check(ctx context.Context, _ domain.Target) domain.CheckResult {
+	<-ctx.Done()
+
+	return domain.CheckResult{}
+}
+
+// Alive is nil before Start and while checks finish, and names a target whose
+// check hangs once two intervals and stallGrace have passed.
+func TestAlive(t *testing.T) {
+	tests := []struct {
+		name      string
+		checker   checker.Checker
+		wait      time.Duration
+		wantStuck bool
+	}{
+		{name: "checks finish", checker: &stubChecker{success: true}, wait: 2 * stallGrace},
+		{name: "check hangs within the grace", checker: &blockingChecker{}, wait: stallGrace},
+		{name: "check hangs past the grace", checker: &blockingChecker{}, wait: stallGrace + 3*testTarget().Interval, wantStuck: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := New(tc.checker, &recordingAlerter{}, metrics.Nop{}, []domain.Target{testTarget()}, config.AppConfig{})
+				if err := s.Alive(); err != nil {
+					t.Fatalf("Alive before Start = %v, want nil", err)
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- s.Start(ctx) }()
+
+				synctest.Sleep(tc.wait)
+				err := s.Alive()
+
+				cancel()
+				if startErr := <-done; startErr != nil {
+					t.Errorf("Start returned %v, want nil", startErr)
+				}
+
+				if tc.wantStuck {
+					if err == nil || !strings.Contains(err.Error(), testTarget().Name) {
+						t.Errorf("Alive = %v, want an error naming %q", err, testTarget().Name)
+					}
+
+					return
+				}
+				if err != nil {
+					t.Errorf("Alive = %v, want nil", err)
+				}
+			})
+		})
+	}
 }

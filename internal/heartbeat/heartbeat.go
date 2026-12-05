@@ -5,8 +5,9 @@
 // The external service raises the alarm when the calls stop, which catches
 // what joghd cannot report itself: a crash, a hung process, a dead host or a
 // lost network. In continuous mode [Heartbeat.Run] calls the URL on every
-// interval; in oneshot mode [Heartbeat.Ping] calls it once at the end of the
-// run. A failed call is logged and counted, never fatal.
+// interval while the scheduler's checks still finish, and holds the call back
+// when they hang; in oneshot mode [Heartbeat.Ping] calls it once at the end
+// of the run. A failed call is logged and counted, never fatal.
 package heartbeat
 
 import (
@@ -74,13 +75,19 @@ func New(cfg config.HeartbeatConfig, userAgent string, rec metrics.Recorder) (*H
 }
 
 // Run calls the URL at once and then on every interval until ctx is
-// cancelled.
-func (h *Heartbeat) Run(ctx context.Context) {
+// cancelled. Before each call it asks alive, when not nil, whether the work
+// the heartbeat vouches for still moves; on an error it skips the call, so
+// the external service raises the alarm for a hung process too.
+func (h *Heartbeat) Run(ctx context.Context, alive func() error) {
 	ticker := time.NewTicker(h.interval)
 	defer ticker.Stop()
 
 	for {
-		_ = h.Ping(ctx, false)
+		if err := checkAlive(alive); err != nil {
+			slog.Error("Heartbeat withheld", "error", err)
+		} else {
+			_ = h.Ping(ctx, false)
+		}
 
 		select {
 		case <-ctx.Done():
@@ -88,6 +95,14 @@ func (h *Heartbeat) Run(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func checkAlive(alive func() error) error {
+	if alive == nil {
+		return nil
+	}
+
+	return alive()
 }
 
 // Ping calls the URL once, or its "/fail" form when failed is true and

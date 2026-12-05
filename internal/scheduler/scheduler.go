@@ -6,14 +6,18 @@
 // recovery, and on a reminder cadence derived from the target's interval;
 // a steady-state failure is logged rather than re-alerted. Sleeps between
 // checks carry a small random jitter so targets sharing an interval do not
-// probe in lockstep.
+// probe in lockstep. [Scheduler.Alive] tells whether every target's loop
+// still finishes its checks, so a heartbeat can stop when one hangs.
 package scheduler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rahacloud/joghd/internal/alerter"
@@ -28,6 +32,13 @@ import (
 // with the same interval fires in lockstep for the life of the process, so a
 // group of endpoints behind one gateway all get probed on the same instant.
 const tickJitterFraction = 0.1
+
+// stallGrace is how long a target's loop may take past two intervals before
+// [Scheduler.Alive] calls it stuck. Two intervals cover the wait between
+// checks with its jitter; the grace covers one check with all its retries and
+// the alert fan-out after it (config.AlertFanoutTimeout), with room to spare,
+// so a slow but working loop is never reported.
+const stallGrace = 5 * time.Minute
 
 // targetState tracks one target between checks. Each instance belongs to the
 // single goroutine running that target's loop, so it needs no locking and two
@@ -49,6 +60,11 @@ type Scheduler struct {
 	recorder           metrics.Recorder
 	targets            []domain.Target
 	reminderMultiplier int
+
+	// progress holds, for each target by index, the Unix time in
+	// nanoseconds at which its loop last started or finished a check. Zero
+	// means that Start has not run yet.
+	progress []atomic.Int64
 }
 
 // New creates a new scheduler.
@@ -63,6 +79,7 @@ func New(chk checker.Checker, alt alerter.Alerter, rec metrics.Recorder, targets
 		recorder:           rec,
 		targets:            targets,
 		reminderMultiplier: appCfg.ReminderMultiplier,
+		progress:           make([]atomic.Int64, len(targets)),
 	}
 }
 
@@ -70,9 +87,14 @@ func New(chk checker.Checker, alt alerter.Alerter, rec metrics.Recorder, targets
 func (s *Scheduler) Start(ctx context.Context) error {
 	var wg sync.WaitGroup
 
-	for _, target := range s.targets {
+	now := time.Now().UnixNano()
+	for i := range s.progress {
+		s.progress[i].Store(now)
+	}
+
+	for i, target := range s.targets {
 		wg.Go(func() {
-			s.runTargetLoop(ctx, target)
+			s.runTargetLoop(ctx, target, &s.progress[i])
 		})
 	}
 
@@ -86,11 +108,38 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	return nil
 }
 
-func (s *Scheduler) runTargetLoop(ctx context.Context, target domain.Target) {
+// Alive returns an error naming each target whose loop has not finished a
+// check in two of its intervals plus stallGrace, which means that a check or
+// an alert hangs. It returns nil before Start and while every loop moves.
+func (s *Scheduler) Alive() error {
+	now := time.Now()
+
+	var stuck []string
+
+	for i, target := range s.targets {
+		last := s.progress[i].Load()
+		if last == 0 {
+			continue
+		}
+
+		if now.Sub(time.Unix(0, last)) > 2*target.Interval+stallGrace {
+			stuck = append(stuck, target.Name)
+		}
+	}
+
+	if len(stuck) > 0 {
+		return fmt.Errorf("no check finished in time for %s", strings.Join(stuck, ", "))
+	}
+
+	return nil
+}
+
+func (s *Scheduler) runTargetLoop(ctx context.Context, target domain.Target, progress *atomic.Int64) {
 	state := targetState{status: domain.StatusUnknown}
 
 	// Run initial check immediately
 	s.checkAndAlert(ctx, target, &state)
+	progress.Store(time.Now().UnixNano())
 
 	// A timer rather than a ticker: the delay is recomputed every round so
 	// the jitter is re-drawn instead of being a fixed per-target offset.
@@ -103,6 +152,7 @@ func (s *Scheduler) runTargetLoop(ctx context.Context, target domain.Target) {
 			return
 		case <-timer.C:
 			s.checkAndAlert(ctx, target, &state)
+			progress.Store(time.Now().UnixNano())
 			timer.Reset(state.nextDelay(target.Interval))
 		}
 	}

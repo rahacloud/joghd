@@ -272,7 +272,7 @@ func TestRunPingsOnEveryInterval(t *testing.T) {
 		start := time.Now()
 
 		go func() {
-			hb.Run(ctx)
+			hb.Run(ctx, nil)
 			close(done)
 		}()
 
@@ -307,7 +307,7 @@ func TestRunKeepsGoingAfterFailures(t *testing.T) {
 		done := make(chan struct{})
 
 		go func() {
-			hb.Run(ctx)
+			hb.Run(ctx, nil)
 			close(done)
 		}()
 
@@ -317,6 +317,59 @@ func TestRunKeepsGoingAfterFailures(t *testing.T) {
 
 		if ok, fail := rec.counts(); ok != 0 || fail != 3 {
 			t.Errorf("recorded %d successes and %d failures, want 0 and 3", ok, fail)
+		}
+	})
+}
+
+// While alive reports an error the heartbeat holds its calls back, so the
+// external service raises the alarm for a hung scheduler, and it resumes once
+// alive is nil again. A withheld call is not a heartbeat failure.
+func TestRunWithholdsWhileNotAlive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := &service{status: http.StatusOK}
+		rec := &countingRecorder{}
+		hb := newHeartbeat(t, config.HeartbeatConfig{URL: "https://hc-ping.com/abc", Interval: time.Minute}, rec)
+		hb.client.SetTransport(svc)
+
+		var mu sync.Mutex
+		stuck := errors.New("no check finished in time for api")
+		aliveErr := stuck
+
+		alive := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return aliveErr
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+
+		go func() {
+			hb.Run(ctx, alive)
+			close(done)
+		}()
+
+		// Calls at 0, 1m and 2m are withheld.
+		time.Sleep(2*time.Minute + time.Second)
+		if n := len(svc.seen()); n != 0 {
+			t.Errorf("service saw %d calls while not alive, want 0", n)
+		}
+
+		mu.Lock()
+		aliveErr = nil
+		mu.Unlock()
+
+		// Calls at 3m and 4m go out.
+		time.Sleep(2 * time.Minute)
+		cancel()
+		<-done
+
+		if n := len(svc.seen()); n != 2 {
+			t.Errorf("service saw %d calls after recovery, want 2", n)
+		}
+		if ok, fail := rec.counts(); ok != 2 || fail != 0 {
+			t.Errorf("recorded %d successes and %d failures, want 2 and 0", ok, fail)
 		}
 	})
 }
