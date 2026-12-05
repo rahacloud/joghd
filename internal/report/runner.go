@@ -14,6 +14,13 @@ import (
 	"github.com/rahacloud/joghd/internal/domain"
 )
 
+// clockCheck is the longest the runner waits before it reads the wall clock
+// again. Timers run on the monotonic clock, which stands still while the host
+// is suspended and ignores a step of the wall clock, so one timer armed for a
+// week would send the report late; waking up every so often keeps it at the
+// configured local time.
+const clockCheck = time.Minute
+
 // scheduled is one configured report, parsed.
 type scheduled struct {
 	name     string
@@ -86,16 +93,34 @@ func (r *Runner) loop(ctx context.Context, rep scheduled) {
 
 		slog.Debug("Next report scheduled", "report", rep.name, "at", next)
 
-		timer := time.NewTimer(next.Sub(r.now()))
+		if !r.waitUntil(ctx, next) {
+			return
+		}
+
+		at = next
+		r.send(ctx, rep)
+	}
+}
+
+// waitUntil returns true once the wall clock reaches t, or false when ctx is
+// cancelled first. It never sleeps longer than clockCheck at a time, so a
+// wall clock that steps or a host that wakes from suspend is seen within that
+// long.
+func (r *Runner) waitUntil(ctx context.Context, t time.Time) bool {
+	for {
+		wait := t.Sub(r.now())
+		if wait <= 0 {
+			return true
+		}
+
+		timer := time.NewTimer(min(wait, clockCheck))
 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 
-			return
+			return false
 		case <-timer.C:
-			at = next
-			r.send(ctx, rep)
 		}
 	}
 }

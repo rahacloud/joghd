@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -173,6 +174,57 @@ func TestRunnerFollowsTheZoneAcrossDaylightSaving(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A host that boots with its clock an hour slow and has it corrected by NTP
+// ten minutes later still sends the 08:00 report at 08:00 on the corrected
+// clock, not an hour late; and a clock stepped back does not send it early.
+func TestRunnerFollowsTheWallClock(t *testing.T) {
+	tests := []struct {
+		name   string
+		before time.Duration
+		after  time.Duration
+	}{
+		{name: "clock stepped forward", before: -time.Hour},
+		{name: "clock stepped back", before: time.Hour},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var offset atomic.Int64
+				offset.Store(int64(tc.before))
+
+				now := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+
+				alt := &reportRecorder{}
+
+				runner, err := NewRunner([]config.ReportConfig{
+					{Name: "morning", Schedule: "0 8 * * *", TimeZone: "UTC", Include: domain.ReportIncludeNone},
+				}, NewStore(nil, []string{"morning"}, time.Now), alt, now)
+				if err != nil {
+					t.Fatalf("NewRunner: %v", err)
+				}
+
+				// The bubble starts at 2000-01-01 00:00 UTC, the true time.
+				stop := run(t, runner)
+				synctest.Sleep(10 * time.Minute)
+				offset.Store(int64(tc.after))
+
+				synctest.Sleep(8*time.Hour - 10*time.Minute - time.Second)
+				if got := len(alt.sent()); got != 0 {
+					t.Errorf("sent %d reports before 08:00, want none", got)
+				}
+
+				synctest.Sleep(time.Minute)
+				if got := len(alt.sent()); got != 1 {
+					t.Errorf("sent %d reports by 08:00:59, want 1", got)
+				}
+
+				stop()
+			})
+		})
+	}
 }
 
 func TestRunnerSurvivesAlerterErrors(t *testing.T) {
