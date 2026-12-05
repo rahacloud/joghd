@@ -313,7 +313,7 @@ The content grows with `include`:
 - `summary` adds the counts of the period: targets up and down, checks run, failed checks, and the longest outage with its target.
 - `full` adds one line per target with its state, the latency of its latest check, its failed and total checks, and the time of its last failure.
 
-Telegram and Mattermost receive the report as formatted text, email as plain text. A report covers the time since the previous report of the same name, and each report counts on its own, so a daily report does not reset a weekly one. The counters are kept in memory, so the first report after Joghd starts covers only the time since the start and says so.
+Telegram and Mattermost receive the report as formatted text, email as plain text. A `full` report with many targets is longer than one Telegram message may be (4096 characters), so Telegram receives it in several messages, split between target lines. A report covers the time since the previous report of the same name, and each report counts on its own, so a daily report does not reset a weekly one. The counters are kept in memory, so the first report after Joghd starts covers only the time since the start and says so.
 
 An alerter with a `companies` list receives a report that holds only those companies' targets, and none at all when it has no target in the report; a catch-all alerter receives every target. An alerter with `kinds` that leaves out `report` receives no report, even when a report names it.
 

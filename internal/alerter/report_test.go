@@ -3,6 +3,7 @@ package alerter
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -147,8 +148,20 @@ func TestFormatOutage(t *testing.T) {
 	}
 }
 
+// telegramReportText renders a report that fits one Telegram message.
+func telegramReportText(t *testing.T, r domain.Report) string {
+	t.Helper()
+
+	messages := formatTelegramReport(r)
+	if len(messages) != 1 {
+		t.Fatalf("formatTelegramReport gave %d messages, want 1", len(messages))
+	}
+
+	return messages[0]
+}
+
 func TestFormatTelegramReportEscapesNames(t *testing.T) {
-	msg := formatTelegramReport(testReport(domain.ReportIncludeFull))
+	msg := telegramReportText(t, testReport(domain.ReportIncludeFull))
 
 	for _, want := range []string{"<b>📋 REPORT — daily</b>", "db&lt;primary&gt;", "<b>Checks:</b> 150", "since Joghd started"} {
 		if !strings.Contains(msg, want) {
@@ -161,13 +174,136 @@ func TestFormatTelegramReportEscapesNames(t *testing.T) {
 }
 
 func TestFormatTelegramReportNone(t *testing.T) {
-	msg := formatTelegramReport(testReport(domain.ReportIncludeNone))
+	msg := telegramReportText(t, testReport(domain.ReportIncludeNone))
 
 	if strings.Contains(msg, "Checks") || strings.Contains(msg, "api") {
 		t.Errorf("a none report carries counts or targets:\n%s", msg)
 	}
 	if !strings.Contains(msg, "Joghd is alive") {
 		t.Errorf("message does not say Joghd is alive:\n%s", msg)
+	}
+}
+
+// manyTargets returns a full report of n targets with long names, far more
+// than one Telegram message holds.
+func manyTargets(n int) domain.Report {
+	r := testReport(domain.ReportIncludeFull)
+	r.Targets = nil
+
+	for i := range n {
+		r.Targets = append(r.Targets, domain.TargetStatus{
+			Target: domain.Target{Name: fmt.Sprintf("Production API %03d — Ünïcode ✅", i)}, Status: domain.StatusHealthy,
+			Latency: 123 * time.Millisecond, Checks: 1440,
+		})
+	}
+
+	return r
+}
+
+func TestFormatTelegramReportSplitsLongReports(t *testing.T) {
+	r := manyTargets(200)
+	messages := formatTelegramReport(r)
+
+	if len(messages) < 2 {
+		t.Fatalf("formatTelegramReport gave %d message, want the report split over several", len(messages))
+	}
+
+	all := strings.Join(messages, "\n")
+
+	for i, msg := range messages {
+		if n := telegramLen(msg); n > telegramMessageLimit {
+			t.Errorf("message %d is %d UTF-16 units long, over the limit of %d", i, n, telegramMessageLimit)
+		}
+		if i > 0 && !strings.HasPrefix(msg, "<b>📋 REPORT — daily</b> <i>(continued)</i>") {
+			t.Errorf("message %d does not start with the continued title:\n%s", i, msg)
+		}
+		if got := strings.Contains(msg, "🆔"); got != (i == len(messages)-1) {
+			t.Errorf("message %d carries the ID: %v, want it only on the last message", i, got)
+		}
+	}
+
+	if !strings.HasPrefix(messages[0], "<b>📋 REPORT — daily</b>\n") || !strings.Contains(messages[0], "<b>Checks:</b>") {
+		t.Errorf("first message does not start with the title and summary:\n%s", messages[0])
+	}
+
+	for _, s := range r.Targets {
+		if got := strings.Count(all, "<b>"+s.Target.Name+"</b>"); got != 1 {
+			t.Errorf("target %q appears %d times, want once", s.Target.Name, got)
+		}
+	}
+}
+
+func TestTelegramLen(t *testing.T) {
+	cases := map[string]int{
+		"":     0,
+		"abc":  3,
+		"Ünï":  3,
+		"—":    1,
+		"🟢 up": 5,
+		"📋\n✅": 4,
+	}
+
+	for s, want := range cases {
+		if got := telegramLen(s); got != want {
+			t.Errorf("telegramLen(%q) = %d, want %d", s, got, want)
+		}
+	}
+}
+
+func TestTelegramAlerterSendReportInParts(t *testing.T) {
+	var texts []string
+
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req sendMessageRequest
+		if err := json.UnmarshalRead(r.Body, &req); err != nil {
+			t.Errorf("decoding request: %v", err)
+		}
+
+		texts = append(texts, req.Text)
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+
+	a := NewTelegramAlerter("raha", "token", "-100", 5*time.Second)
+	a.client.SetTransport(srv.Client().Transport).SetBaseURL(srv.URL)
+
+	r := manyTargets(200)
+	if err := a.SendReport(t.Context(), r); err != nil {
+		t.Fatalf("SendReport: %v", err)
+	}
+
+	want := formatTelegramReport(r)
+	if len(texts) != len(want) {
+		t.Fatalf("sent %d messages, want %d", len(texts), len(want))
+	}
+	for i := range want {
+		if texts[i] != want[i] {
+			t.Errorf("message %d was sent out of order or changed", i)
+		}
+	}
+}
+
+func TestTelegramAlerterSendReportStopsOnError(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`))
+	}))
+
+	a := NewTelegramAlerter("raha", "token", "-100", 5*time.Second)
+	a.client.SetTransport(srv.Client().Transport).SetBaseURL(srv.URL)
+
+	err := a.SendReport(t.Context(), manyTargets(200))
+	if err == nil || !strings.Contains(err.Error(), "report message 1 of") || !strings.Contains(err.Error(), "chat not found") {
+		t.Errorf("SendReport error = %v, want the first message's failure", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("sent %d requests, want to stop after the first failure", got)
 	}
 }
 

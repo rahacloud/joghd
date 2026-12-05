@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"resty.dev/v3"
 
@@ -26,6 +27,10 @@ const happyOwlArt = "<pre>" +
 	" /)_)\n" +
 	"  \"\"\"" +
 	"</pre>"
+
+// telegramMessageLimit is the longest text, in UTF-16 code units, that the
+// Bot API's sendMessage accepts after it parses the entities.
+const telegramMessageLimit = 4096
 
 type sendMessageRequest struct {
 	ChatID    string `json:"chat_id"`
@@ -65,9 +70,18 @@ func (t *TelegramAlerter) Send(ctx context.Context, alert domain.Alert) error {
 	return t.sendMessage(ctx, formatTelegramMessage(alert))
 }
 
-// SendReport sends a report via Telegram.
+// SendReport sends a report via Telegram, in as many messages as the Bot
+// API's length limit needs.
 func (t *TelegramAlerter) SendReport(ctx context.Context, report domain.Report) error {
-	return t.sendMessage(ctx, formatTelegramReport(report))
+	messages := formatTelegramReport(report)
+
+	for i, text := range messages {
+		if err := t.sendMessage(ctx, text); err != nil {
+			return fmt.Errorf("report message %d of %d: %w", i+1, len(messages), err)
+		}
+	}
+
+	return nil
 }
 
 // sendMessage posts one HTML-formatted message to the chat.
@@ -187,37 +201,72 @@ func formatTelegramMessage(alert domain.Alert) string {
 // formatTelegramReport renders a report in Telegram's HTML. Names come from the
 // configuration and are escaped, so a target called "a<b" cannot break the
 // markup and make the Bot API refuse the message.
-func formatTelegramReport(report domain.Report) string {
+//
+// A full report of many targets is longer than one message may be, so the
+// target lines are split over several messages at line boundaries. Each one
+// is valid HTML on its own, every one after the first starts with the title,
+// and the last one carries the report's ID.
+func formatTelegramReport(report domain.Report) []string {
 	view := buildReportView(report)
 
-	var b strings.Builder
+	var head strings.Builder
 
-	fmt.Fprintf(&b, "<b>%s</b>\n%s\n<i>%s</i>", html.EscapeString(view.Title), html.EscapeString(view.Alive),
+	fmt.Fprintf(&head, "<b>%s</b>\n%s\n<i>%s</i>", html.EscapeString(view.Title), html.EscapeString(view.Alive),
 		html.EscapeString(view.Period))
 
 	if len(view.Summary) > 0 {
-		b.WriteString("\n\n<blockquote>")
+		head.WriteString("\n\n<blockquote>")
 
 		for i, f := range view.Summary {
 			if i > 0 {
-				b.WriteString("\n")
+				head.WriteString("\n")
 			}
 
-			fmt.Fprintf(&b, "<b>%s:</b> %s", f.Label, html.EscapeString(f.Value))
+			fmt.Fprintf(&head, "<b>%s:</b> %s", f.Label, html.EscapeString(f.Value))
 		}
 
-		b.WriteString("</blockquote>")
+		head.WriteString("</blockquote>")
 	}
 
 	if len(view.Lines) > 0 {
-		b.WriteString("\n")
-
-		for _, l := range view.Lines {
-			fmt.Fprintf(&b, "\n%s <b>%s</b> — %s", l.Icon, html.EscapeString(l.Name), html.EscapeString(l.Detail))
-		}
+		head.WriteString("\n")
 	}
 
-	fmt.Fprintf(&b, "\n\n🆔 <code>%s</code>", html.EscapeString(view.Footer))
+	continued := fmt.Sprintf("<b>%s</b> <i>(continued)</i>\n", html.EscapeString(view.Title))
+	footer := fmt.Sprintf("\n\n🆔 <code>%s</code>", html.EscapeString(view.Footer))
 
-	return b.String()
+	var messages []string
+
+	current := head.String()
+
+	for _, l := range view.Lines {
+		line := fmt.Sprintf("\n%s <b>%s</b> — %s", l.Icon, html.EscapeString(l.Name), html.EscapeString(l.Detail))
+
+		if telegramLen(current)+telegramLen(line) > telegramMessageLimit {
+			messages = append(messages, current)
+			current = continued
+		}
+
+		current += line
+	}
+
+	if telegramLen(current)+telegramLen(footer) > telegramMessageLimit {
+		messages = append(messages, current)
+		current = continued
+	}
+
+	return append(messages, current+footer)
+}
+
+// telegramLen counts s the way the Bot API counts a message's length, in
+// UTF-16 code units. It counts the HTML markup too, which the API strips
+// before it counts, so the result is never less than the API's.
+func telegramLen(s string) int {
+	n := 0
+
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+
+	return n
 }
