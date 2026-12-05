@@ -4,7 +4,9 @@
 // backoff before believing a failure, and pushes alerts to Telegram,
 // Mattermost and email (SMTP) when a target goes down, is still down, or
 // recovers. It runs either as a one-shot check that exits with a non-zero
-// status (suitable for cron or a CI job) or as a long-lived monitor.
+// status (suitable for cron or a CI job) or as a long-lived monitor. An
+// optional heartbeat calls an external dead man's switch, so a monitor that
+// stopped does not go unnoticed.
 //
 // Usage:
 //
@@ -22,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/pterm/pterm"
@@ -32,6 +35,7 @@ import (
 	"github.com/rahacloud/joghd/internal/checker"
 	"github.com/rahacloud/joghd/internal/config"
 	"github.com/rahacloud/joghd/internal/domain"
+	"github.com/rahacloud/joghd/internal/heartbeat"
 	"github.com/rahacloud/joghd/internal/logger"
 	"github.com/rahacloud/joghd/internal/metrics"
 	"github.com/rahacloud/joghd/internal/proxy"
@@ -121,6 +125,10 @@ func main() {
 
 		fx.Module("scheduler",
 			fx.Provide(scheduler.New),
+		),
+
+		fx.Module("heartbeat",
+			fx.Provide(provideHeartbeat),
 		),
 
 		fx.Provide(provideLogger),
@@ -302,6 +310,37 @@ func provideAlerter(alerters map[string]config.AlerterConfig, rec metrics.Record
 	return composite, nil
 }
 
+// provideHeartbeat builds the heartbeat and ties its connection pool to the
+// application lifecycle. It returns nil when heartbeat.url is not set.
+func provideHeartbeat(
+	lc fx.Lifecycle,
+	hbCfg config.HeartbeatConfig,
+	httpCfg config.HTTPConfig,
+	rec metrics.Recorder,
+) (*heartbeat.Heartbeat, error) {
+	if hbCfg.URL == "" {
+		return nil, nil
+	}
+
+	hb, err := heartbeat.New(hbCfg, httpCfg.UserAgent, rec)
+	if err != nil {
+		return nil, err
+	}
+
+	slog.Info("Heartbeat enabled", "interval", hbCfg.Interval, "method", hbCfg.Method,
+		"fail_suffix", hbCfg.FailSuffix, "proxy", proxy.Label(hbCfg.Proxy))
+
+	lc.Append(fx.Hook{
+		OnStop: func(_ context.Context) error {
+			return hb.Close()
+		},
+	})
+
+	return hb, nil
+}
+
+// registerRunner starts the run of app.mode. hb is nil when the heartbeat is
+// disabled.
 func registerRunner(
 	lc fx.Lifecycle,
 	shutdowner fx.Shutdowner,
@@ -310,6 +349,7 @@ func registerRunner(
 	alt alerter.Alerter,
 	targets []domain.Target,
 	sched *scheduler.Scheduler,
+	hb *heartbeat.Heartbeat,
 ) error {
 	slog.Info("Joghd starting", "mode", appCfg.Mode, "targets", len(targets))
 
@@ -317,6 +357,12 @@ func registerRunner(
 	case config.ModeOneshot:
 		appendCancellableHook(lc, func(ctx context.Context) {
 			exitCode := runOneshot(ctx, chk, alt, targets)
+
+			// The outcome is logged and counted by Ping; a failed
+			// heartbeat does not change the exit code.
+			if hb != nil {
+				_ = hb.Ping(ctx, exitCode != 0)
+			}
 
 			if err := shutdowner.Shutdown(fx.ExitCode(exitCode)); err != nil {
 				slog.Error("Failed to trigger shutdown", "error", err)
@@ -326,15 +372,33 @@ func registerRunner(
 		appendCancellableHook(lc, func(ctx context.Context) {
 			slog.Info("Starting continuous monitoring...")
 
-			if err := sched.Start(ctx); err != nil {
-				slog.Error("Scheduler error", "error", err)
-			}
+			runContinuous(ctx, sched, hb)
 		})
 	default:
 		return fmt.Errorf("unsupported app.mode %q", appCfg.Mode)
 	}
 
 	return nil
+}
+
+// runContinuous runs the scheduler until ctx is cancelled, and the heartbeat,
+// when hb is not nil, for as long as the scheduler runs.
+func runContinuous(ctx context.Context, sched *scheduler.Scheduler, hb *heartbeat.Heartbeat) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	if hb != nil {
+		wg.Go(func() {
+			hb.Run(ctx)
+		})
+	}
+
+	if err := sched.Start(ctx); err != nil {
+		slog.Error("Scheduler error", "error", err)
+	}
 }
 
 // appendCancellableHook runs fn in the background on start and cancels its

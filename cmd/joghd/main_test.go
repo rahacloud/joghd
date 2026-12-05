@@ -292,7 +292,7 @@ func TestProvideLoggerFailsOnUnopenableFile(t *testing.T) {
 
 func TestRegisterRunnerRejectsUnknownMode(t *testing.T) {
 	err := registerRunner(fxtest.NewLifecycle(t), &stubShutdowner{},
-		config.AppConfig{Mode: "sometimes"}, &stubChecker{}, &stubAlerter{}, testTargets(), nil)
+		config.AppConfig{Mode: "sometimes"}, &stubChecker{}, &stubAlerter{}, testTargets(), nil, nil)
 
 	if err == nil {
 		t.Fatal("expected an error for an unknown mode, got nil")
@@ -305,7 +305,7 @@ func TestRegisterRunnerOneshotShutsDown(t *testing.T) {
 	chk := &stubChecker{success: true}
 
 	if err := registerRunner(lc, shutdowner, config.AppConfig{Mode: config.ModeOneshot},
-		chk, &stubAlerter{}, testTargets(), nil); err != nil {
+		chk, &stubAlerter{}, testTargets(), nil, nil); err != nil {
 		t.Fatalf("registerRunner: %v", err)
 	}
 
@@ -322,7 +322,7 @@ func TestRegisterRunnerContinuousRunsAndStops(t *testing.T) {
 	sched := scheduler.New(chk, alt, metrics.Nop{}, testTargets(), config.AppConfig{})
 
 	if err := registerRunner(lc, &stubShutdowner{}, config.AppConfig{Mode: config.ModeContinuous},
-		chk, alt, testTargets(), sched); err != nil {
+		chk, alt, testTargets(), sched, nil); err != nil {
 		t.Fatalf("registerRunner: %v", err)
 	}
 
