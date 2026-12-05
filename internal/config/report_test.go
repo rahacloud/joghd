@@ -106,3 +106,31 @@ func TestReportsFor(t *testing.T) {
 		}
 	}
 }
+
+func TestReportConfigReceivers(t *testing.T) {
+	alerters := map[string]AlerterConfig{
+		"chat":     {Enabled: true},
+		"email":    {Enabled: true, Kinds: []domain.Kind{domain.KindReport}},
+		"pager":    {Enabled: true, Kinds: []domain.Kind{domain.KindFailure}},
+		"disabled": {Enabled: false},
+	}
+
+	tests := []struct {
+		name     string
+		alerters []string
+		want     []string
+	}{
+		{name: "every enabled alerter that takes reports", want: []string{"chat", "email"}},
+		{name: "only the listed ones", alerters: []string{"email", "disabled"}, want: []string{"email"}},
+		{name: "none when every listed one is disabled", alerters: []string{"disabled"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ReportConfig{Name: "daily", Alerters: tc.alerters}.Receivers(alerters)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Receivers = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

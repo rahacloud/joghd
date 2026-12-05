@@ -370,7 +370,13 @@ func provideReportRunner(reports []config.ReportConfig, store *report.Store, alt
 
 // registerReports runs the scheduled reports for the life of the application.
 // Reports are about a monitor that keeps running, so a oneshot run skips them.
-func registerReports(lc fx.Lifecycle, appCfg config.AppConfig, runner *report.Runner) {
+func registerReports(
+	lc fx.Lifecycle,
+	appCfg config.AppConfig,
+	reports []config.ReportConfig,
+	alerters map[string]config.AlerterConfig,
+	runner *report.Runner,
+) {
 	if runner.Len() == 0 {
 		return
 	}
@@ -382,6 +388,21 @@ func registerReports(lc fx.Lifecycle, appCfg config.AppConfig, runner *report.Ru
 	}
 
 	slog.Info("Scheduled reports enabled", "reports", runner.Len())
+
+	// Validation accepts a report whose alerters are disabled, so that turning
+	// an alerter off does not break the configuration; say so here, or the
+	// report goes nowhere without a word.
+	for _, r := range reports {
+		for _, name := range r.Alerters {
+			if !alerters[name].Enabled {
+				slog.Warn("Report names a disabled alerter", "report", r.Name, "alerter", name)
+			}
+		}
+
+		if len(r.Receivers(alerters)) == 0 {
+			slog.Warn("No enabled alerter receives this report; it will not be sent", "report", r.Name)
+		}
+	}
 
 	appendCancellableHook(lc, runner.Run)
 }

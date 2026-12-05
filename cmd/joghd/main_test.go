@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -440,7 +441,7 @@ func TestRegisterReportsContinuousSends(t *testing.T) {
 		lc := fxtest.NewLifecycle(t)
 		alt := &stubAlerter{}
 
-		registerReports(lc, config.AppConfig{Mode: config.ModeContinuous}, newReportRunner(t, alt))
+		registerReports(lc, config.AppConfig{Mode: config.ModeContinuous}, nil, nil, newReportRunner(t, alt))
 
 		lc.RequireStart()
 		synctest.Sleep(90 * time.Second)
@@ -461,7 +462,7 @@ func TestRegisterReportsSkipsOneshot(t *testing.T) {
 		lc := fxtest.NewLifecycle(t)
 		alt := &stubAlerter{}
 
-		registerReports(lc, config.AppConfig{Mode: config.ModeOneshot}, newReportRunner(t, alt))
+		registerReports(lc, config.AppConfig{Mode: config.ModeOneshot}, nil, nil, newReportRunner(t, alt))
 
 		lc.RequireStart()
 		synctest.Sleep(5 * time.Minute)
@@ -474,6 +475,46 @@ func TestRegisterReportsSkipsOneshot(t *testing.T) {
 			t.Errorf("sent %d reports in oneshot mode, want none", len(alt.reports))
 		}
 	})
+}
+
+// A report whose alerters are all disabled or take no reports passes
+// validation; the start says that it will go nowhere.
+func TestRegisterReportsWarnsAboutUnreachableReports(t *testing.T) {
+	var logs bytes.Buffer
+
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	reports := []config.ReportConfig{
+		{Name: "daily", Alerters: []string{"oncall_email"}},
+		{Name: "hourly"},
+		{Name: "weekly", Alerters: []string{"chat"}},
+	}
+	alerters := map[string]config.AlerterConfig{
+		"oncall_email": {Enabled: false},
+		"chat":         {Enabled: true},
+	}
+
+	registerReports(fxtest.NewLifecycle(t), config.AppConfig{Mode: config.ModeContinuous}, reports, alerters,
+		newReportRunner(t, &stubAlerter{}))
+
+	out := logs.String()
+
+	for _, want := range []string{
+		`msg="Report names a disabled alerter" report=daily alerter=oncall_email`,
+		`msg="No enabled alerter receives this report; it will not be sent" report=daily`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("logs do not contain %q:\n%s", want, out)
+		}
+	}
+
+	for _, quiet := range []string{"report=hourly", "report=weekly"} {
+		if strings.Contains(out, quiet) {
+			t.Errorf("logs warn about %s, which reaches an enabled alerter:\n%s", quiet, out)
+		}
+	}
 }
 
 // The alerters a report names receive it; the others do not, whatever their

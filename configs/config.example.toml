@@ -176,8 +176,9 @@ time_zone = "Europe/Madrid"
 # targets, checks, failures and the longest outage) or "full" (plus one line
 # per target).
 include = "summary"
-# Optional: the alerters that receive it. Defaults to every enabled alerter.
-alerters = ["oncall_email"]
+# Optional: the alerters that receive it. Defaults to every enabled alerter;
+# the start warns when none of them is enabled.
+# alerters = ["oncall_email"]
 
 # [[reports]]
 # name = "weekly"

@@ -278,6 +278,23 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 			body:    minimalConfig + "\n[[reports]]\nname = \"daily\"\nschedule = \"@daily\"\nalerters = [\"nobody\"]\n",
 			wantErr: `no alerter is named "nobody"`,
 		},
+		{
+			name: "report naming an alerter that takes no reports",
+			body: minimalConfig + `
+[alerters.pager]
+type = "telegram"
+enabled = true
+bot_token = "t"
+chat_id = "c"
+kinds = ["failure"]
+
+[[reports]]
+name = "daily"
+schedule = "@daily"
+alerters = ["pager"]
+`,
+			wantErr: `reports[0] (daily): alerters: alerter "pager" does not list "report" in its kinds`,
+		},
 	}
 
 	for _, tc := range tests {

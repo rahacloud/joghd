@@ -285,6 +285,29 @@ func (r ReportConfig) Location() (*time.Location, error) {
 	return loc, nil
 }
 
+// Receives tells whether the alerter takes notifications of the given kind;
+// an empty kinds list takes every kind.
+func (a AlerterConfig) Receives(kind domain.Kind) bool {
+	return len(a.Kinds) == 0 || slices.Contains(a.Kinds, kind)
+}
+
+// Receivers returns the sorted names of the enabled alerters that receive the
+// report: those it lists, or every enabled alerter when it lists none, as long
+// as their kinds take reports.
+func (r ReportConfig) Receivers(alerters map[string]AlerterConfig) []string {
+	var names []string
+
+	for name, a := range alerters {
+		if a.Enabled && a.Receives(domain.KindReport) && (len(r.Alerters) == 0 || slices.Contains(r.Alerters, name)) {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names
+}
+
 // ReportsFor returns the names of the reports the named alerter receives:
 // those that list it, and those that list no alerter at all.
 func ReportsFor(alerter string, reports []ReportConfig) []string {
@@ -808,8 +831,13 @@ func validateReports(reports []ReportConfig, alerters map[string]AlerterConfig) 
 		}
 
 		for _, name := range r.Alerters {
-			if _, ok := alerters[name]; !ok {
+			a, ok := alerters[name]
+			if !ok {
 				return fmt.Errorf("reports[%d] (%s): alerters: no alerter is named %q", i, r.Name, name)
+			}
+			// The alerter would drop every report it is sent.
+			if !a.Receives(domain.KindReport) {
+				return fmt.Errorf("reports[%d] (%s): alerters: alerter %q does not list \"report\" in its kinds", i, r.Name, name)
 			}
 		}
 	}
