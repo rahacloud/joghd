@@ -1,0 +1,276 @@
+package heartbeat
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/rahacloud/joghd/internal/config"
+	"github.com/rahacloud/joghd/internal/metrics"
+)
+
+// countingRecorder counts the heartbeat outcomes it is told about.
+type countingRecorder struct {
+	metrics.Nop
+
+	mu       sync.Mutex
+	ok, fail int
+}
+
+func (r *countingRecorder) ObserveHeartbeat(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if err != nil {
+		r.fail++
+
+		return
+	}
+
+	r.ok++
+}
+
+func (r *countingRecorder) counts() (ok, fail int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.ok, r.fail
+}
+
+// request is what the fake service saw of one call.
+type request struct {
+	method, path, query, userAgent string
+	at                             time.Time
+}
+
+// service is a fake dead man's switch that answers with a fixed status.
+type service struct {
+	status int
+
+	mu       sync.Mutex
+	requests []request
+}
+
+func (s *service) record(r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.requests = append(s.requests, request{
+		method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
+		userAgent: r.Header.Get("User-Agent"), at: time.Now(),
+	})
+}
+
+func (s *service) seen() []request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]request(nil), s.requests...)
+}
+
+func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.record(r)
+	w.WriteHeader(s.status)
+}
+
+// RoundTrip answers in process, without a network, so the heartbeat runs
+// inside a synctest bubble.
+func (s *service) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.record(r)
+
+	return &http.Response{
+		StatusCode: s.status,
+		Status:     http.StatusText(s.status),
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("OK")),
+		Request:    r,
+	}, nil
+}
+
+func newHeartbeat(t *testing.T, cfg config.HeartbeatConfig, rec metrics.Recorder) *Heartbeat {
+	t.Helper()
+
+	if cfg.Method == "" {
+		cfg.Method = http.MethodGet
+	}
+	if cfg.Interval == 0 {
+		cfg.Interval = time.Minute
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 5 * time.Second
+	}
+
+	hb, err := New(cfg, "Joghd/test", rec)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = hb.Close() })
+
+	return hb
+}
+
+func TestPing(t *testing.T) {
+	tests := []struct {
+		name       string
+		method     string
+		failSuffix bool
+		failed     bool
+		status     int
+		wantPath   string
+		wantErr    bool
+	}{
+		{name: "success", method: http.MethodGet, status: http.StatusOK, wantPath: "/ping/abc"},
+		{name: "post", method: http.MethodPost, status: http.StatusOK, wantPath: "/ping/abc"},
+		{name: "head", method: http.MethodHead, status: http.StatusOK, wantPath: "/ping/abc"},
+		{name: "failed run with fail_suffix", method: http.MethodGet, failSuffix: true, failed: true, status: http.StatusOK, wantPath: "/ping/abc/fail"},
+		{name: "failed run without fail_suffix", method: http.MethodGet, failed: true, status: http.StatusOK, wantPath: "/ping/abc"},
+		{name: "healthy run with fail_suffix", method: http.MethodGet, failSuffix: true, status: http.StatusOK, wantPath: "/ping/abc"},
+		{name: "refused", method: http.MethodGet, status: http.StatusNotFound, wantPath: "/ping/abc", wantErr: true},
+		{name: "server error", method: http.MethodGet, status: http.StatusInternalServerError, wantPath: "/ping/abc", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &service{status: tc.status}
+			srv := httptest.NewServer(svc)
+			defer srv.Close()
+
+			rec := &countingRecorder{}
+			hb := newHeartbeat(t, config.HeartbeatConfig{
+				URL: srv.URL + "/ping/abc?rid=1", Method: tc.method, FailSuffix: tc.failSuffix, Proxy: "direct",
+			}, rec)
+
+			err := hb.Ping(t.Context(), tc.failed)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Ping error = %v, want error: %v", err, tc.wantErr)
+			}
+
+			reqs := svc.seen()
+			if len(reqs) != 1 {
+				t.Fatalf("service saw %d calls, want 1", len(reqs))
+			}
+			got := reqs[0]
+			if got.method != tc.method || got.path != tc.wantPath || got.query != "rid=1" || got.userAgent != "Joghd/test" {
+				t.Errorf("call = %+v, want %s %s?rid=1 from Joghd/test", got, tc.method, tc.wantPath)
+			}
+
+			wantOK, wantFail := 1, 0
+			if tc.wantErr {
+				wantOK, wantFail = 0, 1
+			}
+			if ok, fail := rec.counts(); ok != wantOK || fail != wantFail {
+				t.Errorf("recorded %d successes and %d failures, want %d and %d", ok, fail, wantOK, wantFail)
+			}
+		})
+	}
+}
+
+// A service that cannot be reached is a failure, not a crash.
+func TestPingUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := srv.URL
+	srv.Close()
+
+	rec := &countingRecorder{}
+	hb := newHeartbeat(t, config.HeartbeatConfig{URL: addr + "/ping", Proxy: "direct"}, rec)
+
+	if err := hb.Ping(t.Context(), false); err == nil {
+		t.Fatal("Ping to a closed server succeeded")
+	}
+	if ok, fail := rec.counts(); ok != 0 || fail != 1 {
+		t.Errorf("recorded %d successes and %d failures, want 0 and 1", ok, fail)
+	}
+}
+
+// A call cut short by shutdown is not a heartbeat failure.
+func TestPingCancelledIsNotRecorded(t *testing.T) {
+	srv := httptest.NewServer(&service{status: http.StatusOK})
+	defer srv.Close()
+
+	rec := &countingRecorder{}
+	hb := newHeartbeat(t, config.HeartbeatConfig{URL: srv.URL, Proxy: "direct"}, rec)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := hb.Ping(ctx, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("Ping error = %v, want context.Canceled", err)
+	}
+	if ok, fail := rec.counts(); ok != 0 || fail != 0 {
+		t.Errorf("recorded %d successes and %d failures, want nothing", ok, fail)
+	}
+}
+
+func TestRunPingsOnEveryInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := &service{status: http.StatusOK}
+		rec := &countingRecorder{}
+		hb := newHeartbeat(t, config.HeartbeatConfig{URL: "https://hc-ping.com/abc", Interval: time.Minute}, rec)
+		hb.client.SetTransport(svc)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		start := time.Now()
+
+		go func() {
+			hb.Run(ctx)
+			close(done)
+		}()
+
+		time.Sleep(3*time.Minute + time.Second)
+		cancel()
+		<-done
+
+		reqs := svc.seen()
+		if len(reqs) != 4 {
+			t.Fatalf("service saw %d calls in 3m, want 4 (one at start, one per minute)", len(reqs))
+		}
+		for i, r := range reqs {
+			if want := time.Duration(i) * time.Minute; r.at.Sub(start) != want {
+				t.Errorf("call %d at %s, want %s", i, r.at.Sub(start), want)
+			}
+		}
+		if ok, fail := rec.counts(); ok != 4 || fail != 0 {
+			t.Errorf("recorded %d successes and %d failures, want 4 and 0", ok, fail)
+		}
+	})
+}
+
+// A failed heartbeat does not stop the next one.
+func TestRunKeepsGoingAfterFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := &service{status: http.StatusServiceUnavailable}
+		rec := &countingRecorder{}
+		hb := newHeartbeat(t, config.HeartbeatConfig{URL: "https://hc-ping.com/abc", Interval: 30 * time.Second}, rec)
+		hb.client.SetTransport(svc)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+
+		go func() {
+			hb.Run(ctx)
+			close(done)
+		}()
+
+		time.Sleep(time.Minute + time.Second)
+		cancel()
+		<-done
+
+		if ok, fail := rec.counts(); ok != 0 || fail != 3 {
+			t.Errorf("recorded %d successes and %d failures, want 0 and 3", ok, fail)
+		}
+	})
+}
+
+func TestNewRejectsUnparsableURL(t *testing.T) {
+	if _, err := New(config.HeartbeatConfig{URL: "https://hc-ping.com/%zz"}, "Joghd/test", metrics.Nop{}); err == nil {
+		t.Error("New accepted an unparsable url")
+	}
+}
