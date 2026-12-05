@@ -23,7 +23,11 @@ func Default() Config {
 			UserAgent:           DefaultUserAgent,
 			SkipTLSVerification: false,
 		},
-		Retry:    DefaultRetry(),
+		Retry: DefaultRetry(),
+		Heartbeat: HeartbeatConfig{
+			Method:   DefaultHeartbeatMethod,
+			Interval: DefaultHeartbeatInterval,
+		},
 		Alerters: map[string]AlerterConfig{},
 	}
 }

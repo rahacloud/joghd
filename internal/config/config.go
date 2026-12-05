@@ -53,6 +53,9 @@ const (
 	DefaultExpectedStatus = http.StatusOK
 	DefaultAlerterTimeout = 10 * time.Second
 
+	DefaultHeartbeatMethod   = http.MethodGet
+	DefaultHeartbeatInterval = time.Minute
+
 	// DefaultSMTPAuth lets the SMTP client pick the strongest mechanism the
 	// server offers.
 	DefaultSMTPAuth = "auto"
@@ -75,13 +78,14 @@ type CLIParams struct {
 
 // Config holds all application configuration.
 type Config struct {
-	App      AppConfig                `koanf:"app"`
-	Log      LogConfig                `koanf:"log"`
-	HTTP     HTTPConfig               `koanf:"http"`
-	Retry    RetryConfig              `koanf:"retry"`
-	Metrics  MetricsConfig            `koanf:"metrics"`
-	Alerters map[string]AlerterConfig `koanf:"alerters"`
-	Targets  []domain.Target          `koanf:"targets"`
+	App       AppConfig                `koanf:"app"`
+	Log       LogConfig                `koanf:"log"`
+	HTTP      HTTPConfig               `koanf:"http"`
+	Retry     RetryConfig              `koanf:"retry"`
+	Metrics   MetricsConfig            `koanf:"metrics"`
+	Heartbeat HeartbeatConfig          `koanf:"heartbeat"`
+	Alerters  map[string]AlerterConfig `koanf:"alerters"`
+	Targets   []domain.Target          `koanf:"targets"`
 }
 
 // Sections exposes the loaded configuration sections as individual fx
@@ -90,13 +94,14 @@ type Config struct {
 type Sections struct {
 	fx.Out
 
-	App      AppConfig
-	Log      LogConfig
-	HTTP     HTTPConfig
-	Retry    RetryConfig
-	Metrics  MetricsConfig
-	Alerters map[string]AlerterConfig
-	Targets  []domain.Target
+	App       AppConfig
+	Log       LogConfig
+	HTTP      HTTPConfig
+	Retry     RetryConfig
+	Metrics   MetricsConfig
+	Heartbeat HeartbeatConfig
+	Alerters  map[string]AlerterConfig
+	Targets   []domain.Target
 }
 
 // AlerterType identifies the concrete alerter implementation to build.
@@ -165,6 +170,34 @@ type MetricsConfig struct {
 	// Empty (the default) serves nothing.
 	Listen string `koanf:"listen"`
 }
+
+// HeartbeatConfig holds the heartbeat to an external dead man's switch, such
+// as healthchecks.io, which raises the alarm when the calls stop.
+type HeartbeatConfig struct {
+	// URL is called on every heartbeat. Empty (the default) turns the
+	// heartbeat off.
+	URL string `koanf:"url"`
+
+	// Interval is the time between two heartbeats in continuous mode.
+	Interval time.Duration `koanf:"interval"`
+
+	// Method is the HTTP method of the call: GET, HEAD or POST.
+	Method string `koanf:"method"`
+
+	// Proxy routes the call, with the same values as http.proxy. Empty
+	// inherits http.proxy.
+	Proxy string `koanf:"proxy"`
+
+	// Timeout bounds one call. Zero inherits http.timeout.
+	Timeout time.Duration `koanf:"timeout"`
+
+	// FailSuffix appends "/fail" to the URL path of the oneshot heartbeat
+	// when a target failed, the healthchecks.io way to report a failure.
+	FailSuffix bool `koanf:"fail_suffix"`
+}
+
+// heartbeatMethods are the accepted heartbeat.method values.
+var heartbeatMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost}
 
 // AlerterConfig holds a single alerter instance configuration. The
 // enclosing map key acts as the instance name (e.g. "rahacloud"). Only
@@ -312,6 +345,11 @@ func decodeSections(l *loader) (*Config, error) {
 		return nil, err
 	}
 
+	heartbeat, err := l.Section[HeartbeatConfig]("heartbeat")
+	if err != nil {
+		return nil, err
+	}
+
 	alerters, err := l.Section[map[string]AlerterConfig]("alerters")
 	if err != nil {
 		return nil, err
@@ -323,13 +361,14 @@ func decodeSections(l *loader) (*Config, error) {
 	}
 
 	return &Config{
-		App:      app,
-		Log:      logCfg,
-		HTTP:     httpCfg,
-		Retry:    retry,
-		Metrics:  metrics,
-		Alerters: alerters,
-		Targets:  targets,
+		App:       app,
+		Log:       logCfg,
+		HTTP:      httpCfg,
+		Retry:     retry,
+		Metrics:   metrics,
+		Heartbeat: heartbeat,
+		Alerters:  alerters,
+		Targets:   targets,
 	}, nil
 }
 
@@ -368,13 +407,14 @@ func ProvideConfig(params CLIParams) (Sections, error) {
 	}
 
 	return Sections{
-		App:      cfg.App,
-		Log:      cfg.Log,
-		HTTP:     cfg.HTTP,
-		Retry:    cfg.Retry,
-		Metrics:  cfg.Metrics,
-		Alerters: cfg.Alerters,
-		Targets:  cfg.Targets,
+		App:       cfg.App,
+		Log:       cfg.Log,
+		HTTP:      cfg.HTTP,
+		Retry:     cfg.Retry,
+		Metrics:   cfg.Metrics,
+		Heartbeat: cfg.Heartbeat,
+		Alerters:  cfg.Alerters,
+		Targets:   cfg.Targets,
 	}, nil
 }
 
@@ -401,6 +441,17 @@ func applyDefaults(cfg *Config) {
 	// file in the working directory.
 	for i, out := range cfg.Log.Output {
 		cfg.Log.Output[i] = logger.ParseOutput(out)
+	}
+
+	cfg.Heartbeat.Method = strings.ToUpper(cfg.Heartbeat.Method)
+	if cfg.Heartbeat.Method == "" {
+		cfg.Heartbeat.Method = DefaultHeartbeatMethod
+	}
+	if cfg.Heartbeat.Proxy == "" {
+		cfg.Heartbeat.Proxy = cfg.HTTP.Proxy
+	}
+	if cfg.Heartbeat.Timeout == 0 {
+		cfg.Heartbeat.Timeout = cfg.HTTP.Timeout
 	}
 
 	for name, a := range cfg.Alerters {
@@ -489,6 +540,10 @@ func validate(cfg *Config) error {
 		}
 	}
 
+	if err := validateHeartbeat(cfg.Heartbeat); err != nil {
+		return fmt.Errorf("heartbeat.%w", err)
+	}
+
 	if err := validateAlerters(cfg.Alerters); err != nil {
 		return err
 	}
@@ -544,6 +599,42 @@ func validateRetry(r RetryConfig) error {
 	}
 	if r.Multiplier < 1 {
 		return fmt.Errorf("retry.multiplier must be at least 1, got %v", r.Multiplier)
+	}
+
+	return nil
+}
+
+// validateHeartbeat checks the heartbeat settings when a URL turns it on.
+// Each error starts with the key it is about, for the caller to prefix.
+func validateHeartbeat(h HeartbeatConfig) error {
+	if h.URL == "" {
+		return nil
+	}
+
+	u, err := url.Parse(h.URL)
+	if err != nil {
+		return fmt.Errorf("url is not a valid url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("url %q must use the http or https scheme", u.Redacted())
+	}
+	if u.Host == "" {
+		return fmt.Errorf("url %q is missing a host", u.Redacted())
+	}
+
+	// time.NewTicker panics on a non-positive interval.
+	if h.Interval <= 0 {
+		return fmt.Errorf("interval must be positive, got %s", h.Interval)
+	}
+	if h.Timeout <= 0 {
+		return fmt.Errorf("timeout must be positive, got %s", h.Timeout)
+	}
+	if !slices.Contains(heartbeatMethods, h.Method) {
+		return fmt.Errorf("method %q must be one of %s", h.Method, strings.Join(heartbeatMethods, ", "))
+	}
+
+	if err := proxy.Validate(h.Proxy); err != nil {
+		return fmt.Errorf("proxy: %w", err)
 	}
 
 	return nil
