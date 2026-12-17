@@ -49,6 +49,11 @@ type targetState struct {
 	status        domain.HealthStatus
 	lastAlertTime time.Time
 
+	// certOnly says that the latest check failed only because the certificate
+	// expires soon. The warning lasts for days, and an outage in that time is
+	// news of its own.
+	certOnly bool
+
 	// rand is owned by this target's goroutine and created on first use.
 	// math/rand/v2's *Rand is not safe for concurrent use, so each loop gets
 	// its own rather than contending on the global source.
@@ -201,9 +206,13 @@ func (s *Scheduler) checkAndAlert(ctx context.Context, target domain.Target, sta
 	previousStatus := state.status
 	state.status = currentStatus
 
+	causeChanged := result.CertExpiring() != state.certOnly
+	state.certOnly = result.CertExpiring()
+
 	switch {
-	case !result.Success && previousStatus != domain.StatusUnhealthy:
-		// First failure, or first check of an already-broken target.
+	case !result.Success && (previousStatus != domain.StatusUnhealthy || causeChanged):
+		// First failure, first check of an already-broken target, or a switch
+		// between an expiring certificate and an outage.
 		state.lastAlertTime = time.Now()
 		s.send(ctx, target, domain.NewFailureAlert(result), "failure", slog.LevelWarn)
 

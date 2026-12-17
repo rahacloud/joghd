@@ -347,7 +347,7 @@ func TestFormatSMTPBody(t *testing.T) {
 	if strings.Contains(tcpBody, "Expected:") || strings.Contains(tcpBody, "must not be shown") {
 		t.Errorf("tcp recovery body shows a status or an error:\n%s", tcpBody)
 	}
-	if !strings.HasPrefix(formatSMTPSubject(tcp), "🟢 RECOVERED") {
-		t.Errorf("subject = %q", formatSMTPSubject(tcp))
+	if !strings.HasPrefix(title(tcp), "🟢 RECOVERED") {
+		t.Errorf("subject = %q", title(tcp))
 	}
 }

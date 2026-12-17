@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	mattermostColorFailure  = "#D24B4E"
-	mattermostColorRecovery = "#3DB887"
-	mattermostColorReminder = "#F2B622"
-	mattermostColorReport   = "#1C58D9"
+	mattermostColorFailure     = "#D24B4E"
+	mattermostColorRecovery    = "#3DB887"
+	mattermostColorReminder    = "#F2B622"
+	mattermostColorCertificate = "#E8833A"
+	mattermostColorReport      = "#1C58D9"
 )
 
 type mattermostField struct {
@@ -111,21 +112,19 @@ func (m *MattermostAlerter) Name() string {
 }
 
 func buildMattermostAttachment(alert domain.Alert) mattermostAttachment {
-	var (
-		color string
-		title string
-	)
+	heading := title(alert)
 
-	switch alert.Type {
-	case domain.AlertTypeRecovery:
+	var color string
+
+	switch {
+	case alert.Type == domain.AlertTypeRecovery:
 		color = mattermostColorRecovery
-		title = fmt.Sprintf("🟢 RECOVERED — %s", alert.Target.Name)
-	case domain.AlertTypeReminder:
+	case alert.Result.CertExpiring():
+		color = mattermostColorCertificate
+	case alert.Type == domain.AlertTypeReminder:
 		color = mattermostColorReminder
-		title = fmt.Sprintf("🟡 STILL DOWN — %s", alert.Target.Name)
 	default:
 		color = mattermostColorFailure
-		title = fmt.Sprintf("🔴 FAILURE — %s", alert.Target.Name)
 	}
 
 	fields := []mattermostField{{Title: "URL", Value: fmt.Sprintf("`%s`", alert.Target.URL), Short: false}}
@@ -134,6 +133,10 @@ func buildMattermostAttachment(alert domain.Alert) mattermostAttachment {
 	if alert.Target.IsTCP() {
 		fields = append(fields, mattermostField{
 			Title: "Check", Value: fmt.Sprintf("TCP connect to `%s`", alert.Target.TCPAddress()), Short: false,
+		})
+	} else if alert.Result.CertExpiring() {
+		fields = append(fields, mattermostField{
+			Title: "Status", Value: fmt.Sprintf("%d, the service is up", alert.Result.ActualStatus), Short: false,
 		})
 	} else {
 		fields = append(fields,
@@ -160,9 +163,9 @@ func buildMattermostAttachment(alert domain.Alert) mattermostAttachment {
 	}
 
 	return mattermostAttachment{
-		Fallback: title,
+		Fallback: heading,
 		Color:    color,
-		Title:    title,
+		Title:    heading,
 		Text:     text,
 		Fields:   fields,
 		Footer:   fmt.Sprintf("%s • %s", alert.Timestamp.Format("2006-01-02 15:04:05 MST"), alert.ID),

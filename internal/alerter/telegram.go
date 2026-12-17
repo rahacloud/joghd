@@ -129,31 +129,12 @@ func formatTelegramMessage(alert domain.Alert) string {
 	company := alert.Target.Company
 	contact := alert.Target.Contact
 
-	var header string
-	var owlArt string
+	icon, words := heading(alert)
+	header := fmt.Sprintf("%s <b>%s</b>\n<b>%s</b>", icon, words, alert.Target.Name)
 
-	switch alert.Type {
-	case domain.AlertTypeRecovery:
-		header = fmt.Sprintf(""+
-			"🟢 <b>RECOVERED</b>\n"+
-			"<b>%s</b>",
-			alert.Target.Name,
-		)
+	owlArt := sadOwlArt
+	if alert.Type == domain.AlertTypeRecovery {
 		owlArt = happyOwlArt
-	case domain.AlertTypeReminder:
-		header = fmt.Sprintf(""+
-			"🟡 <b>STILL DOWN</b>\n"+
-			"<b>%s</b>",
-			alert.Target.Name,
-		)
-		owlArt = sadOwlArt
-	default:
-		header = fmt.Sprintf(""+
-			"🔴 <b>FAILURE</b>\n"+
-			"<b>%s</b>",
-			alert.Target.Name,
-		)
-		owlArt = sadOwlArt
 	}
 
 	// A TCP connect has no status codes to compare.
@@ -161,6 +142,12 @@ func formatTelegramMessage(alert domain.Alert) string {
 		alert.Target.ExpectedStatus, alert.Result.ActualStatus)
 	if alert.Target.IsTCP() {
 		outcome = fmt.Sprintf("🔌 <b>TCP connect</b> to <code>%s</code>", alert.Target.TCPAddress())
+	}
+	// Two equal status codes under an alert read as a contradiction: say what
+	// is wrong, and that the target still answers.
+	if alert.Type != domain.AlertTypeRecovery && alert.Result.CertExpiring() {
+		outcome = fmt.Sprintf("📜 <b>%s</b>\n✅ <b>The service is up:</b> %d",
+			html.EscapeString(alert.Result.Error.Error()), alert.Result.ActualStatus)
 	}
 
 	details := fmt.Sprintf(""+
@@ -180,7 +167,7 @@ func formatTelegramMessage(alert domain.Alert) string {
 
 	msg := header + "\n" + owlArt + "\n<blockquote>" + details + "</blockquote>"
 
-	if alert.Result.Error != nil && (alert.Type == domain.AlertTypeFailure || alert.Type == domain.AlertTypeReminder) {
+	if alert.Result.Error != nil && alert.Type != domain.AlertTypeRecovery && !alert.Result.CertExpiring() {
 		msg += fmt.Sprintf("\n\n⚠️ <tg-spoiler>%s</tg-spoiler>", alert.Result.Error.Error())
 	}
 

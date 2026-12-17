@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 type stubChecker struct {
 	mu      sync.Mutex
 	success bool
+	err     error // why a failed check failed; nil stands for a wrong status
 	checks  int
 	at      []time.Time
 }
@@ -37,6 +39,10 @@ func (s *stubChecker) Check(_ context.Context, target domain.Target) domain.Chec
 	} else {
 		result.ActualStatus = 500
 		result.Error = errors.New("status mismatch")
+	}
+	if !s.success && s.err != nil {
+		result.ActualStatus = target.ExpectedStatus
+		result.Error = s.err
 	}
 
 	return result
@@ -192,6 +198,42 @@ func TestCheckAndAlertTransitions(t *testing.T) {
 				t.Errorf("state.status = %v, want %v", state.status, wantStatus)
 			}
 		})
+	}
+}
+
+// A certificate warning lasts for days. An outage in that time must alert at
+// once instead of waiting for the next reminder, and so must the return to the
+// warning, which is also the news that the outage is over.
+func TestOutageDuringCertificateWarningAlerts(t *testing.T) {
+	expiring := &domain.CertExpiryError{Host: "api.example.com", NotAfter: time.Now().Add(time.Hour)}
+	chk := &stubChecker{}
+	alt := &recordingAlerter{}
+	s := newScheduler(chk, alt, 0)
+	state := targetState{status: domain.StatusHealthy}
+
+	steps := []struct {
+		name    string
+		success bool
+		err     error
+		want    []domain.AlertType
+	}{
+		{name: "certificate expires soon", err: expiring, want: []domain.AlertType{domain.AlertTypeFailure}},
+		{name: "still expires soon", err: expiring},
+		{name: "outage", want: []domain.AlertType{domain.AlertTypeFailure}},
+		{name: "still down"},
+		{name: "up, certificate not renewed", err: expiring, want: []domain.AlertType{domain.AlertTypeFailure}},
+		{name: "renewed", success: true, want: []domain.AlertType{domain.AlertTypeRecovery}},
+		{name: "still healthy", success: true},
+	}
+
+	for _, step := range steps {
+		before := len(alt.types())
+		chk.success, chk.err = step.success, step.err
+		s.checkAndAlert(t.Context(), testTarget(), &state)
+
+		if got := alt.types()[before:]; !slices.Equal(got, step.want) {
+			t.Errorf("%s: sent %v, want %v", step.name, got, step.want)
+		}
 	}
 }
 

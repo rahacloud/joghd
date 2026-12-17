@@ -183,7 +183,7 @@ func implicitTLSDialer(dialer proxy.ContextDialer, config *tls.Config) mail.Dial
 
 // Send sends an alert as one email to every recipient.
 func (s *SMTPAlerter) Send(ctx context.Context, alert domain.Alert) error {
-	return s.sendMail(ctx, formatSMTPSubject(alert), formatSMTPBody(alert), alert.Timestamp)
+	return s.sendMail(ctx, title(alert), formatSMTPBody(alert), alert.Timestamp)
 }
 
 // SendReport sends a report as one email to every recipient.
@@ -219,17 +219,6 @@ func (s *SMTPAlerter) Name() string {
 	return "smtp:" + s.name
 }
 
-func formatSMTPSubject(alert domain.Alert) string {
-	switch alert.Type {
-	case domain.AlertTypeRecovery:
-		return fmt.Sprintf("🟢 RECOVERED — %s", alert.Target.Name)
-	case domain.AlertTypeReminder:
-		return fmt.Sprintf("🟡 STILL DOWN — %s", alert.Target.Name)
-	default:
-		return fmt.Sprintf("🔴 FAILURE — %s", alert.Target.Name)
-	}
-}
-
 func formatSMTPBody(alert domain.Alert) string {
 	var b strings.Builder
 
@@ -237,13 +226,15 @@ func formatSMTPBody(alert domain.Alert) string {
 		fmt.Fprintf(&b, "%-9s %s\n", label+":", value)
 	}
 
-	fmt.Fprintf(&b, "%s\n\n", formatSMTPSubject(alert))
+	fmt.Fprintf(&b, "%s\n\n", title(alert))
 
 	line("URL", alert.Target.URL)
 
 	// A TCP connect has no status codes to compare.
 	if alert.Target.IsTCP() {
 		line("Check", "TCP connect to "+alert.Target.TCPAddress())
+	} else if alert.Result.CertExpiring() {
+		line("Status", strconv.Itoa(alert.Result.ActualStatus)+", the service is up")
 	} else {
 		line("Expected", strconv.Itoa(alert.Target.ExpectedStatus))
 		line("Actual", strconv.Itoa(alert.Result.ActualStatus))

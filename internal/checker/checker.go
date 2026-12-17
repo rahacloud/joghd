@@ -10,7 +10,6 @@ package checker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"sync"
@@ -129,7 +128,7 @@ func (c *checker) Check(ctx context.Context, target domain.Target) domain.CheckR
 
 		// A certificate does not renew itself between attempts; retrying
 		// only delays the alert.
-		if _, expiring := errors.AsType[*CertExpiryError](err); expiring {
+		if result.CertExpiring() {
 			return result
 		}
 
@@ -181,36 +180,11 @@ func (c *checker) probe(ctx context.Context, target domain.Target) (Response, er
 				host = u.Hostname()
 			}
 
-			return resp, &CertExpiryError{Host: host, NotAfter: resp.CertNotAfter}
+			return resp, &domain.CertExpiryError{Host: host, NotAfter: resp.CertNotAfter}
 		}
 	}
 
 	return resp, nil
-}
-
-// CertExpiryError fails an https check whose certificate expires within the
-// target's cert_expiry_warning window.
-type CertExpiryError struct {
-	Host     string
-	NotAfter time.Time
-}
-
-// Error says how long the certificate has left, e.g. "certificate for
-// example.com expires in 9 days (2026-11-03)".
-func (e *CertExpiryError) Error() string {
-	date := e.NotAfter.UTC().Format(time.DateOnly)
-	left := time.Until(e.NotAfter)
-
-	switch days := int(left.Hours() / 24); {
-	case left <= 0:
-		return fmt.Sprintf("certificate for %s expired on %s", e.Host, date)
-	case days == 0:
-		return fmt.Sprintf("certificate for %s expires in less than a day (%s)", e.Host, date)
-	case days == 1:
-		return fmt.Sprintf("certificate for %s expires in 1 day (%s)", e.Host, date)
-	default:
-		return fmt.Sprintf("certificate for %s expires in %d days (%s)", e.Host, days, date)
-	}
 }
 
 // CheckAll performs health checks on multiple targets concurrently.

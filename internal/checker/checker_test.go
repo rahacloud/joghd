@@ -329,8 +329,8 @@ func TestCheckCertificateExpiry(t *testing.T) {
 					return
 				}
 
-				if _, ok := errors.AsType[*CertExpiryError](result.Error); !ok {
-					t.Fatalf("error = %v, want a *CertExpiryError", result.Error)
+				if _, ok := errors.AsType[*domain.CertExpiryError](result.Error); !ok {
+					t.Fatalf("error = %v, want a *domain.CertExpiryError", result.Error)
 				}
 				if msg := result.Error.Error(); msg != "certificate for api.example.com "+tc.wantErr+" ("+r.notAfter.UTC().Format(time.DateOnly)+")" {
 					t.Errorf("error = %q", msg)
@@ -342,21 +342,4 @@ func TestCheckCertificateExpiry(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestCertExpiryErrorMessage(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		now := time.Now()
-		date := func(d time.Duration) string { return now.Add(d).UTC().Format(time.DateOnly) }
-
-		for left, want := range map[time.Duration]string{
-			-2 * time.Hour: "certificate for h expired on " + date(-2*time.Hour),
-			6 * time.Hour:  "certificate for h expires in less than a day (" + date(6*time.Hour) + ")",
-			30 * time.Hour: "certificate for h expires in 1 day (" + date(30*time.Hour) + ")",
-		} {
-			if got := (&CertExpiryError{Host: "h", NotAfter: now.Add(left)}).Error(); got != want {
-				t.Errorf("%s left: %q, want %q", left, got, want)
-			}
-		}
-	})
 }
