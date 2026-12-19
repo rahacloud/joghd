@@ -9,7 +9,7 @@ require (
 	github.com/knadh/koanf/providers/structs v1.0.1
 	github.com/knadh/koanf/v2 v2.4.1
 	github.com/prometheus/client_golang v1.25.0
-	github.com/pterm/pterm v0.12.84
+	github.com/pterm/pterm v0.12.85
 	github.com/wneessen/go-mail v0.8.2
 	go.uber.org/fx v1.24.0
 	golang.org/x/net v0.65.0
